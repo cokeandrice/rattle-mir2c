@@ -1,7 +1,7 @@
 # rattle-mir2c
 
 [![CI](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml)
-[Preview downloads](https://github.com/cokeandrice/rattle-mir2c/releases/tag/v0.2.0-preview.1) · [Offline development kit](#translate-source-offline) · [Agent skill](skills/rattle-mir2c/SKILL.md) · [MIR to C11 guide](docs/MIR_TO_C11_SPEC.md)
+[Preview downloads](https://github.com/cokeandrice/rattle-mir2c/releases/tag/v0.2.0-preview.2) · [Offline development kit](#translate-source-offline) · [Android sample](examples/android) · [Agent skill](skills/rattle-mir2c/SKILL.md) · [MIR to C11 guide](docs/MIR_TO_C11_SPEC.md)
 
 Translate a small subset of [Rattle](https://github.com/anthropics/rattle) MIR body archives (`.rtb`) into C11. This independent experiment includes a fixed-point geometry kernel, its AnTT contracts and proofs, the generated C, and mobile build scripts.
 
@@ -140,7 +140,13 @@ The default `--dump` prints the archive's declarations and structured MIR. Repea
 
 ## Package the C example
 
-On Windows, set `ANDROID_NDK_HOME` to the NDK root or supply `-NdkPath`. The script builds Android API 24 libraries for arm64-v8a and x86_64 under `build/android-jniLibs` and checks the [ELF segment alignment](https://developer.android.com/guide/practices/page-sizes). The libraries export C symbols. An app still needs its own JNI or FFI binding.
+**Android apps.** The [Kotlin sample and reusable AAR](examples/android) include a JNI adapter for nearest-point queries on ARM64 and x86_64, API 24 and newer. Add `fixed-geo-release.aar` to your app or build it and the demo together with the Android SDK.
+
+```sh
+examples/android/gradlew -p examples/android :fixed-geo:assembleRelease :demo:assembleDebug
+```
+
+**Raw Android libraries.** For your own JNI or FFI bindings on Windows, set `ANDROID_NDK_HOME` to the NDK root or supply `-NdkPath`. The script builds Android API 24 libraries for arm64-v8a and x86_64 under `build/android-jniLibs` and checks the [ELF segment alignment](https://developer.android.com/guide/practices/page-sizes).
 
 ```powershell
 .\scripts\build-android-ndk.ps1 -ModuleName fixed_geo -Sources examples/fixed_geo/generated/fixed_geo.c -IncludeDir examples/fixed_geo/generated
@@ -153,7 +159,7 @@ src=examples/fixed_geo/generated
 bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios examples/fixed_geo/fixed_geo_checked.h
 ```
 
-The [CI workflow](.github/workflows/ci.yml) runs the translator regression suite on pushes and pull requests. It verifies the pinned development kit, uses its Rattle compiler and builds the translator from the checked-out source. Select the proof option in a manual workflow run to also check the default geometry proof target. The other jobs test the checked-in C, Rust mirror and packaging scripts. Xcode links a Swift caller against the device and both simulator architectures. CI does not execute mobile binaries.
+The [CI workflow](.github/workflows/ci.yml) runs the translator regression suite on pushes and pull requests. It verifies the pinned development kit, uses its Rattle compiler and builds the translator from the checked-out source. Select the proof option in a manual workflow run to also check the default geometry proof target. The other jobs test the checked-in C, Rust mirror and packaging scripts. Xcode links a Swift caller against the device and both simulator architectures. Android CI tests the standalone AAR in an x86_64 emulator. Physical ARM64 execution remains unverified.
 
 ## License
 

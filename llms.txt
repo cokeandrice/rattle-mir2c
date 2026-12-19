@@ -11,6 +11,7 @@
 
 ## Translation and verification
 
+- [Android AAR and Kotlin sample](https://github.com/cokeandrice/rattle-mir2c/tree/main/examples/android) — Call FixedGeo.nearestIndex from Kotlin or Java through JNI on ARM64 or x86_64 Android API 24+. Build both modules and test the packaged library with -PusePackagedAar.
 - [MIR to C11](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/docs/MIR_TO_C11_SPEC.md) — Supported operations, archive format and emission commands.
 - [Audit notes](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/docs/AUDIT.md) — Proof scope, input assumptions, regression tests and remaining risks.
 - [Geometry example](https://github.com/cokeandrice/rattle-mir2c/tree/main/examples/fixed_geo) — Source, contracts, proofs, checked C wrappers, generated files and tests.

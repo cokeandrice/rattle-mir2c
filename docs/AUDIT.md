@@ -38,4 +38,10 @@ The [regression script](../scripts/test-translator.sh) rebuilds the translator a
 
 The hosted translator job pins the release archive by SHA-256 before extracting it and checks the individual toolchain files against this checkout. The kit supplies the compiler. The job builds its own translator with Bazel and regenerates C from the checked-out source. Push and pull request runs omit the proof step. The workflow dispatch form can request it explicitly.
 
+## Android JNI example
+
+The [adapter](../examples/android/fixed-geo/src/main/jni/bridge.c) rejects null, empty, odd-length and oversized arrays before copying up to 64 Java longs. It checks for a pending JNI exception and passes the copied coordinates through the checked C wrapper. The 32-point limit bounds stack use and makes the result representable as a Java int.
+
+The [AAR check](../scripts/check-android-aar.sh) inspects the Java class, keep rule, both ELF architectures, 16 KiB segment alignment, SONAMEs, native dependency and entry points. CI runs the demo against the packaged AAR on Android 15 x86_64, compares the four packaged native files and checks four instrumentation tests. The ARM64 path still needs a physical run. These checks do not transfer AnTT proofs through C, JNI, the JVM or Android.
+
 For a new operation, compare a minimal archive dump with upstream MIR definitions. Add a fixture for each accepted width and mode, an unsupported case that leaves stdout empty, and a C test against an independent reference. Run [the source and regeneration checks](../AGENTS.md) before widening the documented subset.

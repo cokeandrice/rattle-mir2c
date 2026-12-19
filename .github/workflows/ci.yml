@@ -78,6 +78,70 @@ jobs:
         run: |
           ./scripts/build-android-ndk.ps1 -ModuleName fixed_geo -Sources examples/fixed_geo/generated/fixed_geo.c -IncludeDir examples/fixed_geo/generated
 
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install Android build tools and emulator image
+        run: |
+          echo "7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  examples/android/gradle/wrapper/gradle-wrapper.jar" | sha256sum --check -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1" \
+            "emulator" "platform-tools" "system-images;android-35;default;x86_64"
+      - name: Build the Kotlin demo and check both ABIs in the release AAR
+        run: |
+          examples/android/gradlew -p examples/android :fixed-geo:assembleRelease :demo:assembleDebug
+          bash scripts/check-android-aar.sh
+      - name: Test the standalone AAR on Android 15 x86_64
+        run: |
+          set -euo pipefail
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n mir2c -k "system-images;android-35;default;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd mir2c -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu software -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          if ! timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 2; done'; then
+            tail -100 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          fi
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          adb shell input keyevent 82
+          examples/android/gradlew -p examples/android -PusePackagedAar :demo:clean :demo:connectedDebugAndroidTest
+          apk=examples/android/demo/build/outputs/apk/debug/demo-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import xml.etree.ElementTree as ET
+          root = Path("examples/android")
+          with ZipFile(root / "fixed-geo/build/outputs/aar/fixed-geo-release.aar") as aar, \
+               ZipFile(root / "demo/build/outputs/apk/debug/demo-debug.apk") as app:
+              for abi in ("arm64-v8a", "x86_64"):
+                  for lib in ("libfixed_geo.so", "libmir2c_jni.so"):
+                      if aar.read(f"jni/{abi}/{lib}") != app.read(f"lib/{abi}/{lib}"):
+                          raise SystemExit(f"App and AAR differ for {abi}/{lib}")
+          reports = Path("examples/android/demo/build/outputs/androidTest-results/connected")
+          cases = [c for f in reports.rglob("TEST-*.xml") for c in ET.parse(f).iter("testcase")]
+          expected = {"loadsNativeCodeAndRunsEveryCase", "checksArrayAndIntegerBoundaries",
+                      "agreesWithKotlinForEverySupportedLength", "appDisplaysResultOnLaunchAndRerun"}
+          passed = {c.get("name") for c in cases if not any(c.find(s) is not None for s in ("failure", "skipped", "error"))}
+          if not expected <= passed:
+              raise SystemExit(f"Missing Android tests: {expected - passed}")
+          print("Android instrumentation passed:", sorted(passed))
+          PY
+      - name: Save the tested Android library
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: fixed-geo-android
+          path: examples/android/fixed-geo/build/outputs/aar/fixed-geo-release.aar
+          if-no-files-found: error
+          retention-days: 14
+
   ios:
     runs-on: macos-latest
     steps:

@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'io.github.cokeandrice.mir2c.demo'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId 'io.github.cokeandrice.mir2c.demo'
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    if (providers.gradleProperty('usePackagedAar').isPresent()) {
+        // Exercise the same standalone AAR an external consumer downloads.
+        implementation files('../fixed-geo/build/outputs/aar/fixed-geo-release.aar')
+    } else {
+        implementation project(':fixed-geo')
+    }
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
