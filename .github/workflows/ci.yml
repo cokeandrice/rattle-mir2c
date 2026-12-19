@@ -105,12 +105,27 @@ jobs:
           set -euo pipefail
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n mir2c -k "system-images;android-35;default;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd mir2c -no-window -no-audio -no-boot-anim \
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          emulator="$ANDROID_HOME/emulator/emulator"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            -n mir2c -p "$ANDROID_AVD_HOME/mir2c.avd" -k "system-images;android-35;default;x86_64"
+          test -s "$ANDROID_AVD_HOME/mir2c.ini"
+          "$emulator" -list-avds | grep -x mir2c
+          "$emulator" -avd mir2c -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu software -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
-          if ! timeout 300 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 2; done'; then
+          deadline=$((SECONDS + 300))
+          booted=false
+          while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
+            if [[ $(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ $booted != true ]]; then
             tail -100 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi
