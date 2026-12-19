@@ -107,30 +107,35 @@ jobs:
           sudo chmod g+rw /dev/kvm
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" version
+          "$adb" start-server
           emulator="$ANDROID_HOME/emulator/emulator"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             -n mir2c -p "$ANDROID_AVD_HOME/mir2c.avd" -k "system-images;android-35;default;x86_64"
           test -s "$ANDROID_AVD_HOME/mir2c.ini"
           "$emulator" -list-avds | grep -x mir2c
-          "$emulator" -avd mir2c -no-window -no-audio -no-boot-anim \
+          "$emulator" -avd mir2c -port 5554 -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu software -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           deadline=$((SECONDS + 300))
           booted=false
           while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
-            if [[ $(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
+            if [[ $(timeout 5 "$adb" -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then
               booted=true
               break
             fi
             sleep 2
           done
           if [[ $booted != true ]]; then
+            "$adb" devices -l || true
             tail -100 "$RUNNER_TEMP/emulator.log"
             exit 1
           fi
-          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-          adb shell input keyevent 82
+          "$adb" devices -l
+          test "$("$adb" -s emulator-5554 shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          "$adb" -s emulator-5554 shell input keyevent 82
           examples/android/gradlew -p examples/android -PusePackagedAar :demo:clean :demo:connectedDebugAndroidTest
           apk=examples/android/demo/build/outputs/apk/debug/demo-debug.apk
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
