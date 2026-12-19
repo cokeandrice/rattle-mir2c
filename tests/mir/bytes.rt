@@ -1,0 +1,8 @@
+#![targets("x86_64-linux")]
+
+// A second crate with the same vector ABI as counts::empty.
+pub fn one(value: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(value);
+    out
+}

@@ -10,6 +10,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
         deps = ["@rattle//library/std"],
     )
     for fixture in [
+        "bytes",
         "collision",
         "counts",
         "div",

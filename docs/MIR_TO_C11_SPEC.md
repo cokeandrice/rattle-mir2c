@@ -61,3 +61,9 @@ Terms refer to earlier entries. Allocator witnesses occupy indices but cannot st
 - The emitter includes private new and push helpers only where called. Helpers check capacity doubling and byte count before `realloc`. Allocation failure aborts. The generated free function resets the owner. Copies of a live vector share the same allocation and must never be independently freed.
 
 The ABI is a C data model for this translation. No binary compatibility with Rattle layouts or machine-code proof is implied.
+
+## Link multiple kernels
+
+Choose distinct header basenames and non-overlapping public C names. Generate each pair with the same emitter, compile each source separately and include both headers in the caller. A header guard preserves case and encodes underscores, hyphens and periods separately. Shared slice and vector declarations have independent versioned guards.
+
+For scalar vectors such as `Vec<u8>`, include the generated header and call `rt_vec_uint8_t_free` from C. This function is now `static inline` and has no dynamic symbol. The caller and library must share the allocator. For an FFI boundary that needs a scalar-vector release symbol, expose a uniquely named C wrapper in the allocating library. Struct vector release symbols such as `rt_vec_fixed_geo_Point2D_free` stay external.

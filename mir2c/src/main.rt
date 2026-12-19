@@ -476,14 +476,15 @@ fn sanitize_ident(name: &str) -> String {
 }
 
 fn header_guard(header_name: &str) -> String {
-    let mut out = String::from("RT_MIR2C_");
+    // Preserve case. Escape the separator itself as well as punctuation so
+    // alpha-beta.h, alpha_beta.h and alpha.h cannot consume each other's API.
+    let mut out = String::from("RT_MIR2C_HEADER_");
     for &b in header_name.as_bytes() {
-        if b >= b'a' && b <= b'z' {
-            out.push((b - 32) as char);
-        } else if (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
-            out.push(b as char);
-        } else {
-            out.push('_');
+        match b {
+            b'_' => out.push_str("_u"),
+            b'-' => out.push_str("_h"),
+            b'.' => out.push_str("_d"),
+            _ => out.push(b as char),
         }
     }
     out
@@ -627,6 +628,17 @@ fn vec_elem_from_c_ty(c_ty: &str) -> Option<&str> {
     Some(&c_ty[prefix.len()..])
 }
 
+fn vec_free_definition(elem: &str) -> String {
+    let mut text = format!("void rt_vec_{elem}_free(rt_Vec_{elem} *v) {{\n");
+    text.push_str("    if (v == NULL) return;\n");
+    text.push_str("    free(v->ptr);\n");
+    text.push_str("    v->ptr = NULL;\n");
+    text.push_str("    v->len = 0;\n");
+    text.push_str("    v->cap = 0;\n");
+    text.push_str("}\n");
+    text
+}
+
 #[unconfined]
 fn emit_header(
     bodies: &Bodies,
@@ -643,6 +655,12 @@ fn emit_header(
     println!("#include <stdbool.h>");
     println!("#include <stddef.h>");
     println!("#include <stdint.h>");
+    for helpers in &registry.vec_elems {
+        if !registry.is_struct(helpers.elem.as_str()) {
+            println!("#include <stdlib.h>");
+            break;
+        }
+    }
     println!("#if SIZE_MAX != UINT64_MAX || PTRDIFF_MAX != INT64_MAX");
     println!("#error \"mir2c requires a 64-bit target\"");
     println!("#endif");
@@ -672,20 +690,32 @@ fn emit_header(
         }
     }
 
+    println!("#ifndef RT_MIR2C_ABI_V1_SLICE");
+    println!("#define RT_MIR2C_ABI_V1_SLICE");
     println!("typedef struct {{");
     println!("    const void *f0;");
     println!("    size_t f1;");
     println!("}} rt_Slice;");
+    println!("#endif");
     println!();
 
     for helpers in &registry.vec_elems {
         let elem = helpers.elem.as_str();
+        println!("#ifndef RT_MIR2C_ABI_V1_VEC_{elem}");
+        println!("#define RT_MIR2C_ABI_V1_VEC_{elem}");
         println!("typedef struct {{");
         println!("    {elem} *ptr;");
         println!("    size_t len;");
         println!("    size_t cap;");
         println!("}} rt_Vec_{elem};");
-        println!("void rt_vec_{elem}_free(rt_Vec_{elem} *v);");
+        if registry.is_struct(elem) {
+            // Local struct names are crate-qualified. Preserve their exported ABI.
+            println!("void rt_vec_{elem}_free(rt_Vec_{elem} *v);");
+        } else {
+            // A scalar vector can be emitted by more than one translation unit.
+            print!("static inline {}", vec_free_definition(elem));
+        }
+        println!("#endif");
         println!();
     }
 
@@ -814,13 +844,10 @@ fn emit_source(
             out.push_str("}\n\n");
         }
 
-        out.push_str(&format!("void rt_vec_{elem}_free(rt_Vec_{elem} *v) {{\n"));
-        out.push_str("    if (v == NULL) return;\n");
-        out.push_str("    free(v->ptr);\n");
-        out.push_str("    v->ptr = NULL;\n");
-        out.push_str("    v->len = 0;\n");
-        out.push_str("    v->cap = 0;\n");
-        out.push_str("}\n\n");
+        if registry.is_struct(elem) {
+            out.push_str(&vec_free_definition(elem));
+            out.push('\n');
+        }
     }
 
     out.push_str(functions.as_str());

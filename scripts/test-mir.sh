@@ -2,7 +2,7 @@
 # These fixtures exercise the translator with real, unproved Rattle archives.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bazel build //mir2c:mir2c //tests/mir:counts //tests/mir:floats \
+bazel build //mir2c:mir2c //tests/mir:counts //tests/mir:bytes //tests/mir:floats \
     //tests/mir:wrapping //tests/mir:tagged //tests/mir:collision \
     //tests/mir:size //tests/mir:shifts //tests/mir:layout //tests/mir:float_body //tests/mir:div
 mkdir -p build
@@ -18,6 +18,18 @@ done
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Wpedantic -Wcast-qual -O2 -I "$out" \
     "$out/2counts.c" tests/mir/counts.c -o "$out/counts"
 "$out/counts"
+# Punctuation in a filename must not hide a second API. Both crates use Vec<u8>.
+for ext in h c; do
+    "$bin" "$archives/counts.rtb" --symbols "$core" --symbols "$alloc" \
+        --header alpha-beta.h "--emit-$ext" > "$out/alpha-beta.$ext"
+    "$bin" "$archives/bytes.rtb" --symbols "$core" --symbols "$alloc" \
+        --header alpha_beta.h "--emit-$ext" > "$out/alpha_beta.$ext"
+done
+for order in NORMAL REVERSE; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -I "$out" "-D$order" \
+        "$out/alpha-beta.c" "$out/alpha_beta.c" tests/mir/together.c -o "$out/together"
+    "$out/together"
+done
 reject() {
     local fixture=$1 expected=$2 ext
     for ext in h c; do
