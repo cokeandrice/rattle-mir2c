@@ -416,7 +416,9 @@ fn is_reserved_c_name(name: &str) -> bool {
         | "intmax_t" | "uintmax_t" | "int8_t" | "int16_t" | "int32_t" | "int64_t"
         | "uint8_t" | "uint16_t" | "uint32_t" | "uint64_t" | "SIZE_MAX" | "PTRDIFF_MAX"
         | "PTRDIFF_MIN" | "NULL" | "offsetof" | "EXIT_SUCCESS" | "EXIT_FAILURE" | "RAND_MAX"
-        | "MB_CUR_MAX" | "INT_MAX" | "INT_MIN" | "UINT_MAX")
+        | "MB_CUR_MAX" | "INT_MAX" | "INT_MIN" | "UINT_MAX" | "WCHAR_MIN" | "WCHAR_MAX"
+        | "WINT_MIN" | "WINT_MAX" | "SIG_ATOMIC_MIN" | "SIG_ATOMIC_MAX" | "div_t" | "ldiv_t"
+        | "lldiv_t" | "aligned_alloc" | "at_quick_exit" | "quick_exit")
     {
         return true;
     }

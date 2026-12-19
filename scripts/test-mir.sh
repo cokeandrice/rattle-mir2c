@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bazel build //mir2c:mir2c //tests/mir:counts //tests/mir:floats \
     //tests/mir:wrapping //tests/mir:tagged //tests/mir:collision \
-    //tests/mir:size //tests/mir:shifts //tests/mir:layout //tests/mir:float_body
+    //tests/mir:size //tests/mir:shifts //tests/mir:layout //tests/mir:float_body //tests/mir:div
 mkdir -p build
 out=$(mktemp -d build/mir.XXXXXX)
 bin=bazel-bin/mir2c/mir2c
@@ -21,7 +21,7 @@ done
 reject() {
     local fixture=$1 expected=$2 ext
     for ext in h c; do
-        if "$bin" "$archives/$fixture.rtb" --symbols "$core" "--emit-$ext" > "$out/output" 2> "$out/diagnostic"; then
+        if "$bin" "$archives/$fixture.rtb" --symbols "$core" --symbols "$alloc" "--emit-$ext" > "$out/output" 2> "$out/diagnostic"; then
             echo "Unexpected success for $fixture (--emit-$ext)" >&2
             exit 1
         fi
@@ -34,6 +34,7 @@ reject wrapping "unsupported external or skipped call"
 reject tagged "single-variant type"
 reject collision "identifier collision"
 reject size "reserved or invalid C identifier"
+reject div "reserved or invalid C identifier: div_t"
 reject shifts "unsupported binary op"
 reject float_body "unsupported"
 reject layout "unsupported"
