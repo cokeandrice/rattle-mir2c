@@ -1,10 +1,17 @@
 # rattle-mir2c
 
+[![CI](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml)
+[Preview downloads](https://github.com/cokeandrice/rattle-mir2c/releases) · [Agent skill](skills/rattle-mir2c/SKILL.md) · [MIR to C11 guide](docs/MIR_TO_C11_SPEC.md)
+
 Translate a small subset of [Rattle](https://github.com/anthropics/rattle) MIR body archives (`.rtb`) into C11. This independent experiment includes a fixed-point geometry kernel, its AnTT contracts and proofs, the generated C, and mobile build scripts.
+
+## Try the example
 
 **Start with the checked-in example.** You only need a 64-bit C toolchain. A Rattle compiler is required to verify new source or create new MIR archives.
 
 ```sh
+git clone https://github.com/cokeandrice/rattle-mir2c.git
+cd rattle-mir2c
 bash scripts/test-c11.sh
 # With GCC or Clang and sanitizer libraries installed
 SANITIZE=1 CC=gcc bash scripts/test-c11.sh
@@ -20,9 +27,22 @@ cl /nologo /std:c11 /W4 /WX /O2 /Igenerated generated\fixed_geo.c tests\test_c11
 test.exe
 ```
 
-For coding agents, start with [AGENTS.md](AGENTS.md). To reuse the [Agent Skill](skills/rattle-mir2c/SKILL.md) in other projects, copy the entire `skills/rattle-mir2c` folder into your agent's skills directory. Keep the project checkout available for its build scripts.
+**Regenerate the C without building Rattle.** Download the [Linux demo and SHA256SUMS](https://github.com/cokeandrice/rattle-mir2c/releases) into an empty directory on x86-64 Linux with AVX2, Bash and a C compiler. Run these commands there.
 
-If you received the **Linux demo bundle**, unpack it on x86-64 Linux with AVX2, enter its directory and run `bash scripts/run-demo.sh`. It includes the CLI and three trusted example archives so you can regenerate and compare the C without building Rattle. To make that bundle yourself, run `bash scripts/package-demo.sh` after the Linux regeneration checks below.
+```sh
+grep '  rattle-mir2c-linux-x86_64\.tar\.gz$' SHA256SUMS | sha256sum --check - &&
+  tar -xzf rattle-mir2c-linux-x86_64.tar.gz &&
+  cd rattle-mir2c-linux-x86_64 &&
+  bash scripts/run-demo.sh
+```
+
+The demo dumps the supplied MIR, regenerates both C files, checks them byte for byte and runs the C tests. Use only trusted archives. To make a bundle yourself, run `bash scripts/package-demo.sh` after the Linux regeneration checks below.
+
+## For coding agents
+
+Use the [rattle-mir2c skill](skills/rattle-mir2c/SKILL.md) to inspect a Rattle `.rtb`, translate a supported integer kernel, or package the example for Android or iOS. To reuse it in another project, copy the entire `skills/rattle-mir2c` folder into your agent's skills directory. Keep this checkout available for the build scripts.
+
+Start with [AGENTS.md](AGENTS.md) for test commands or [llms.txt](llms.txt) for a short index. A first task to try is “Run the checked-in C11 tests, then trace the nearest-point search from its AnTT contract to the generated C. Which properties are covered only by tests?”
 
 ## What the example proves
 
@@ -96,7 +116,7 @@ src=examples/fixed_geo/generated
 bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios examples/fixed_geo/fixed_geo_checked.h
 ```
 
-The [CI workflow](.github/workflows/ci.yml) exercises the checked-in C, Rust mirror and packaging scripts. The Linux Rattle checks above run separately.
+The [CI workflow](.github/workflows/ci.yml) exercises the checked-in C, Rust mirror and packaging scripts. Xcode links a Swift caller against the device and both simulator architectures. Mobile execution and the Linux Rattle checks are separate from CI.
 
 ## License
 

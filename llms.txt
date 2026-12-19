@@ -1,0 +1,16 @@
+# rattle-mir2c
+
+> Inspect trusted Rattle MIR body archives (.rtb) and translate a limited set of integer operations into C11. The fixed_geo example has AnTT contracts at MIR. The C translation is experimental and unproved.
+
+## Getting started
+
+- [Agent skill](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/skills/rattle-mir2c/SKILL.md) — Work with the CLI, the example and the platform build scripts.
+- [Repository instructions](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/AGENTS.md) — Choose checks by change. Run bash scripts/test-c11.sh from the checkout for a first test with a 64-bit C compiler.
+- [README](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/README.md) — Clone, call the C API, regenerate on Linux or package for Android and iOS.
+- [Releases](https://github.com/cokeandrice/rattle-mir2c/releases) — The x86-64 Linux demo with AVX2 can regenerate C from bundled archives without bootstrapping Rattle.
+
+## Translation and verification
+
+- [MIR to C11](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/docs/MIR_TO_C11_SPEC.md) — Supported operations, archive format and emission commands.
+- [Audit notes](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/docs/AUDIT.md) — Proof scope, input assumptions, regression tests and remaining risks.
+- [Geometry example](https://github.com/cokeandrice/rattle-mir2c/tree/main/examples/fixed_geo) — Source, contracts, proofs, checked C wrappers, generated files and tests.
