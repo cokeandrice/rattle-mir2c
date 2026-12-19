@@ -1,0 +1,3 @@
+#![targets("x86_64-linux")]
+
+pub fn equal() -> bool { 1.0f64 == 1.0f64 }

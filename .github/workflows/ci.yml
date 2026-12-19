@@ -56,11 +56,12 @@ jobs:
       - name: Build XCFramework and check the Swift module
         run: |
           src=examples/fixed_geo/generated
-          bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src"
+          bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios examples/fixed_geo/fixed_geo_checked.h
           framework=build/ios/fixed_geo.xcframework
           test -z "$(find "$framework" -name '*.c' -print)"
           test "$(find "$framework" -name module.modulemap | wc -l)" -eq 2
           for dir in "$framework"/*/Headers; do
             test -f "$dir/fixed_geo.h"
-            printf 'import fixed_geo\nlet p = fixed_geo_Point2D(f0: 0, f1: 0)\n' | xcrun swiftc -I "$dir" -typecheck -
+            test -f "$dir/fixed_geo_checked.h"
+            printf 'import fixed_geo\nlet p = fixed_geo_Point2D(f0: 0, f1: 0)\nlet ok = fixed_geo_valid_point(p)\n' | xcrun swiftc -I "$dir" -typecheck -
           done

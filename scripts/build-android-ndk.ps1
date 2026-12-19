@@ -55,10 +55,14 @@ foreach ($abi in $Abis) {
 
     Write-Host "Building $outLib ($abi)..."
     & $compiler "--target=$($abiTargets[$abi])" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared `
-        "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384" "-Wl,--no-undefined" `
+        "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384" "-Wl,--no-undefined" "-Wl,-soname,lib$ModuleName.so" `
         @Sources -I $IncludeDir -o $outLib
     if ($LASTEXITCODE -ne 0) {
         throw "NDK clang failed for ABI $abi (exit $LASTEXITCODE)"
+    }
+    $dynamic = & $readelf -dW $outLib
+    if ($LASTEXITCODE -ne 0 -or -not ($dynamic -match "\(SONAME\).*\[lib$ModuleName\.so\]")) {
+        throw "Expected SONAME lib$ModuleName.so in $outLib"
     }
     $segments = @(& $readelf -lW $outLib | Where-Object { $_ -match '^\s*LOAD\s' })
     if ($LASTEXITCODE -ne 0 -or $segments.Count -eq 0) {

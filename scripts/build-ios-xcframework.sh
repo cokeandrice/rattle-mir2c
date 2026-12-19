@@ -2,11 +2,11 @@
 # Build an Apple iOS ARM64 + Simulator .xcframework from rattle-mir2c C11 output.
 # Run on macOS with Xcode and both iOS SDKs installed.
 # Usage:
-#   ./build-ios-xcframework.sh <module_name> <source.c> <header_dir> [output_dir]
+#   ./build-ios-xcframework.sh <module_name> <source.c> <header_dir> [output_dir] [extra_header.h]
 set -euo pipefail
 
-if [ $# -lt 3 ] || [ $# -gt 4 ]; then
-  echo "Usage: $0 <module_name> <source.c> <header_dir> [output_dir]" >&2
+if [ $# -lt 3 ] || [ $# -gt 5 ]; then
+  echo "Usage: $0 <module_name> <source.c> <header_dir> [output_dir] [extra_header.h]" >&2
   exit 1
 fi
 
@@ -35,6 +35,13 @@ if [[ ! -f ${headers[0]} ]]; then
   exit 1
 fi
 cp "${headers[@]}" "$OUT_DIR/Headers/"
+if [[ $# == 5 ]]; then
+  if [[ ! -f $5 || $5 != *.h || -e "$OUT_DIR/Headers/${5##*/}" ]]; then
+    echo "Supply a distinct extra public header" >&2
+    exit 1
+  fi
+  cp "$5" "$OUT_DIR/Headers/"
+fi
 printf 'module %s {\n  umbrella "."\n  export *\n}\n' "$MODULE" > "$OUT_DIR/Headers/module.modulemap"
 
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"

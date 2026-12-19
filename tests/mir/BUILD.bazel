@@ -9,5 +9,5 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
         proved = False,
         deps = ["@rattle//library/std"],
     )
-    for fixture in ["counts", "floats", "wrapping", "tagged", "collision"]
+    for fixture in ["counts", "floats", "float_body", "wrapping", "tagged", "collision", "size", "shifts", "layout"]
 ]

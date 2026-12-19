@@ -2,7 +2,7 @@
 
 Translate a small subset of [Rattle](https://github.com/anthropics/rattle) MIR body archives (`.rtb`) into C11. This independent experiment includes a fixed-point geometry kernel, its AnTT contracts and proofs, the generated C, and mobile build scripts.
 
-**Start with the checked-in example.** You only need a 64-bit C toolchain. Building Rattle is necessary when you want to verify new code or regenerate the C.
+**Start with the checked-in example.** You only need a 64-bit C toolchain. A Rattle compiler is required to verify new source or create new MIR archives.
 
 ```sh
 bash scripts/test-c11.sh
@@ -93,7 +93,7 @@ On macOS with Xcode and the iOS SDKs, build an arm64 device library and a univer
 
 ```sh
 src=examples/fixed_geo/generated
-bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios
+bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios examples/fixed_geo/fixed_geo_checked.h
 ```
 
 The [CI workflow](.github/workflows/ci.yml) exercises the checked-in C, Rust mirror and packaging scripts. The Linux Rattle checks above run separately.

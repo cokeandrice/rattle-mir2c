@@ -7,7 +7,8 @@ This project has one proof-backed example and an experimental C emitter. The [Ra
 | Finding | Behavior to preserve | How to check |
 | --- | --- | --- |
 | Float bit patterns printed as integers | Reject float types and constants, including those inside function bodies | `tests/mir/floats.rt` |
-| Arithmetic mode dropped | Match strict integer cases explicitly. Reject wrapping, saturating, float modes, shifts, abs and negation | `tests/mir/wrapping.rt` |
+| Arithmetic mode dropped | Match strict integer cases explicitly. Reject wrapping, saturating, float modes, shifts, abs and negation | `tests/mir/shifts.rt` exercises an operator. `wrapping.rt` calls a core method |
+| Layout and pointer qualification | Reject explicit MIR layout queries. Qualify a read-only pointer slot as `void * const *` | `tests/mir/layout.rt` and `counts_read_slot` |
 | Bit counts used the wrong width | Narrow signed values to unsigned at the same width before widening. Handle zero explicitly | `tests/mir/counts.c` |
 | User constructors matched Vec helpers | Match exact dependency names. Reject ordinary external calls | `Vec2::new` in `tests/mir/counts.rt` |
 | Missing type information produced guessed C | Reject unknown terms, unresolved fields, empty or multi-variant types, generic functions and unsupported Vec arguments | `tests/mir/tagged.rt` and inspection of `collect_term_tys` |

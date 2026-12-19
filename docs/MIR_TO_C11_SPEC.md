@@ -57,6 +57,7 @@ Terms refer to earlier entries. Allocator witnesses occupy indices but cannot st
 - `Cond` and unsigned `Switch` become branches. `Block` and `Loop` push a scope, and `Exit(depth)` selects the block end or loop top by depth. Unsupported statements and calls to unprovided functions fail.
 - Strict integer arithmetic assumes the original preconditions, including the absence of overflow. Non-strict arithmetic modes, shifts, negation and absolute value are rejected. Bit counts convert through the operand's unsigned width, account for narrow leading zeros and handle zero explicitly.
 - Some operations, including bit counts, byte swaps, traps and unreachable code, emit GCC/Clang builtins. The geometry example avoids them. See [the audit](AUDIT.md) before assuming another kernel is portable.
-- Helpers check capacity doubling and byte count before `realloc`. Allocation failure aborts. The generated free function resets the owner. Copies of a live vector share the same allocation and must never be independently freed.
+- Explicit layout queries (`SizeOf` and `AlignOf`) are rejected. For a load from a pointer slot the C caller must supply a live slot of type `void *`, not a pointer to an unrelated object.
+- The emitter includes private new and push helpers only where called. Helpers check capacity doubling and byte count before `realloc`. Allocation failure aborts. The generated free function resets the owner. Copies of a live vector share the same allocation and must never be independently freed.
 
 The ABI is a C data model for this translation. No binary compatibility with Rattle layouts or machine-code proof is implied.

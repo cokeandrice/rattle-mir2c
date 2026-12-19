@@ -15,5 +15,11 @@ int main(void) {
     assert(counts_word(1) == 63);
     counts_Vec2 point = counts_point(-8);
     assert(point.f0 == -8 && point.f1 == 7);
+    uint8_t byte = 7;
+    void *slot = &byte;
+    assert(counts_read_slot(&slot) == slot);
+    rt_Vec_uint8_t empty = counts_empty();
+    assert(empty.len == 0 && empty.cap == 0 && empty.ptr == NULL);
+    rt_vec_uint8_t_free(&empty);
     return 0;
 }
