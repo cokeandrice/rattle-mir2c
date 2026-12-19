@@ -1,0 +1,6 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "fixed_geo",
+    deps = ["@rattle//library/std"],
+)

@@ -1,0 +1,6 @@
+#![targets("x86_64-linux")]
+
+#[derive(Drop)]
+pub enum Flag { Off, On }
+
+pub fn enabled() -> Flag { Flag::On }

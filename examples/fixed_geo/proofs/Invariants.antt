@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.fixed_geo.crate.given use nearest_index-given, slice_suffix-given
+from RattleGenerated.Prelude use drop, length, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub nearest_index {𝓁} : nearest_index-given {𝓁, _}
+nearest_index = record {
+  loop-i = λ now.
+      (now.best_idx < length now.path.now)
+    × (now.i ≤ length now.path.now);
+  loop-i-measure = λ now. length now.path - now.i;
+}
+
+abbrev pub slice_suffix {𝓁} : slice_suffix-given {𝓁, _}
+slice_suffix = record {
+  loop-i = λ now.
+      (now.i ≤ length now.points.now)
+    × (now.out ++ drop now.i now.points.now ≡ drop now.args.skip now.points.now);
+  loop-i-measure = λ now. length now.points - now.i;
+}

@@ -1,0 +1,9 @@
+alias(
+    name = "mir2c",
+    actual = "//mir2c:mir2c",
+)
+
+alias(
+    name = "fixed_geo",
+    actual = "//examples/fixed_geo:fixed_geo",
+)

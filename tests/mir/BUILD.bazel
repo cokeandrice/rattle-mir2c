@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Deliberately unproved translator inputs. Never link them into the example.
+[
+    rattle_library(
+        name = fixture,
+        root = fixture + ".rt",
+        srcs = [fixture + ".rt"],
+        proved = False,
+        deps = ["@rattle//library/std"],
+    )
+    for fixture in ["counts", "floats", "wrapping", "tagged", "collision"]
+]

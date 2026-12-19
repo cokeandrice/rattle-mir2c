@@ -1,0 +1,85 @@
+#![targets("x86_64-linux")]
+
+//! Example formally verified fixed-point 2D geometry kernel for rattle-mir2c.
+//!
+//! Coordinates are represented as bounded `i64` micro-units in [-180_000_000, 180_000_000].
+//! Fixed-point integers eliminate NaN obligations and let AnTT prove overflow freedom directly.
+
+#[derive(Copy, Clone, Drop)]
+pub struct Point2D {
+    pub x: i64,
+    pub y: i64,
+}
+
+/// Verified bounded absolute difference.
+#[total]
+pub fn abs_diff_bounded(a: i64, b: i64) -> u64
+    requires { specs.ValidCoord a × specs.ValidCoord b }
+    ensures { result ≤ 360000000 }
+{
+    if a >= b {
+        (a - b) as u64
+    } else {
+        (b - a) as u64
+    }
+}
+
+/// Overflow-free squared Euclidean distance in micro-units.
+/// Max sum of squares: 360_000_000^2 + 360_000_000^2 = 2.592e17 < u64::MAX (1.84e19).
+#[total]
+pub fn dist_sq_micro(a: Point2D, b: Point2D) -> u64
+    requires { specs.ValidPoint a × specs.ValidPoint b }
+{
+    let dx = abs_diff_bounded(a.x, b.x);
+    let dy = abs_diff_bounded(a.y, b.y);
+    dx * dx + dy * dy
+}
+
+/// Verified nearest-point lookup guaranteed to return an in-bounds index.
+#[total]
+pub fn nearest_index(query: Point2D, path: &[Point2D]) -> usize
+    requires non_empty { 0 < length path.now }
+    requires valid_query { specs.ValidPoint query }
+    requires valid_path { specs.AllValidPoints path.now }
+    ensures in_bounds { result < length path.now }
+{
+    let mut best_idx: usize = 0;
+    let mut best_d: u64 = dist_sq_micro(query, path[0]);
+    let mut i: usize = 1;
+    while i < path.len() {
+        let d = dist_sq_micro(query, path[i]);
+        if d < best_d {
+            best_d = d;
+            best_idx = i;
+        }
+        i += 1;
+    }
+    best_idx
+}
+
+/// Returns `true` when the closest vertex on `path` is within `max_dist_sq` (inclusive).
+#[total]
+pub fn within_radius(query: Point2D, path: &[Point2D], max_dist_sq: u64) -> bool
+    requires non_empty { 0 < length path.now }
+    requires valid_query { specs.ValidPoint query }
+    requires valid_path { specs.AllValidPoints path.now }
+{
+    let idx = nearest_index(query, path);
+    dist_sq_micro(query, path[idx]) <= max_dist_sq
+}
+
+/// Verified suffix slicer: returns `drop skip points` without panicking when `skip > len`.
+#[total]
+pub fn slice_suffix(points: &[Point2D], skip: usize) -> Vec<Point2D>
+    ensures { length result ≤ length points.now }
+    ensures { result ≡ drop skip points.now }
+{
+    let mut out = Vec::new();
+    let len = points.len();
+    let mut i = if skip < len { skip } else { len };
+    while i < len {
+        out.push(points[i]);
+        i += 1;
+    }
+    out
+}

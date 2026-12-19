@@ -1,0 +1,1370 @@
+#![targets("x86_64-linux")]
+
+// SPDX-License-Identifier: Apache-2.0
+
+//! Experimental Rattle MIR -> C11 transpiler.
+//!
+//! Usage:
+//!   mir2c <crate.rtb> [--dump | --emit-h | --emit-c] [--symbols <dep.rtb>]... [--header <name.h>]
+
+use file_header::Header;
+use mir::{
+    AllStatements, Arm, BinaryOp, Body, Declaration, Element, Entry, Function, FunctionRef,
+    IntTy, Mode, Operand,
+    Place, Projection, Rvalue, Statement, Term, Ty, UnaryOp,
+};
+use mir_library::Bodies;
+use std::fs::File;
+use std::io::Read;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+// Only use fallback ItemIds with this compiler build. Prefer exact names from --symbols.
+const FALLBACK_COMPILER: &str = "178810e5606b0129";
+const FALLBACK_SLICE_ID: u64 = 12759133523821173070;
+const FALLBACK_VEC_ID: u64 = 16176274482644450999;
+const FALLBACK_SLICE_LEN_ID: u64 = 4235604310792349540;
+const FALLBACK_VEC_NEW_ID: u64 = 3943080682951758978;
+const FALLBACK_VEC_PUSH_ID: u64 = 14377984156335495732;
+
+#[derive(Drop)]
+struct IdName {
+    id: u64,
+    name: String,
+}
+
+#[derive(Drop)]
+struct SymbolDb {
+    decls: Vec<IdName>,
+    fns: Vec<IdName>,
+    local_fns: Vec<u64>,
+    use_fallback: bool,
+}
+
+impl SymbolDb {
+    fn new(use_fallback: bool) -> Self {
+        SymbolDb {
+            decls: Vec::new(),
+            fns: Vec::new(),
+            local_fns: Vec::new(),
+            use_fallback,
+        }
+    }
+
+    fn ingest(&mut self, bodies: &Bodies) {
+        for decl in bodies.declarations() {
+            let id = decl.id.to_bits();
+            if self.decl_name(id).is_none() {
+                self.decls.push(IdName {
+                    id,
+                    name: String::from(decl.name.as_str()),
+                });
+            }
+        }
+        for def in bodies.functions() {
+            let id = def.id.to_bits();
+            if self.fn_name(id).is_none() {
+                self.fns.push(IdName {
+                    id,
+                    name: String::from(def.name.as_str()),
+                });
+            }
+        }
+    }
+
+    fn decl_name(&self, id: u64) -> Option<&str> {
+        for item in &self.decls {
+            if item.id == id {
+                return Some(item.name.as_str());
+            }
+        }
+        None
+    }
+
+    fn fn_name(&self, id: u64) -> Option<&str> {
+        for item in &self.fns {
+            if item.id == id {
+                return Some(item.name.as_str());
+            }
+        }
+        None
+    }
+
+    fn is_slice_decl(&self, id: u64) -> bool {
+        match self.decl_name(id) {
+            Some(name) => name == "core::slice::RefSlice",
+            None => self.use_fallback && id == FALLBACK_SLICE_ID,
+        }
+    }
+
+    fn is_vec_decl(&self, id: u64) -> bool {
+        match self.decl_name(id) {
+            Some(name) => name == "alloc::vec::Vec",
+            None => self.use_fallback && id == FALLBACK_VEC_ID,
+        }
+    }
+
+    fn is_builtin(&self, id: u64, expected: &str, fallback: u64) -> bool {
+        match self.fn_name(id) {
+            Some(name) => name == expected,
+            None => self.use_fallback && id == fallback,
+        }
+    }
+
+    fn is_local(&self, id: u64) -> bool {
+        for &item in &self.local_fns {
+            if item == id {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Drop)]
+struct ScopeEntry {
+    is_loop: bool,
+    id: u32,
+    used: bool,
+}
+
+#[derive(Drop)]
+struct ScopeState {
+    next_id: u32,
+    next_slot: u32,
+    scopes: Vec<ScopeEntry>,
+}
+
+impl ScopeState {
+    fn new() -> Self {
+        ScopeState {
+            next_id: 0,
+            next_slot: 0,
+            scopes: Vec::new(),
+        }
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn alloc_slot(&mut self) -> u32 {
+        let id = self.next_slot;
+        self.next_slot += 1;
+        id
+    }
+}
+
+#[derive(Drop)]
+struct TypeRegistry {
+    struct_names: Vec<String>,
+    symbols: Vec<String>,
+    local_types: Vec<IdName>,
+    vec_elems: Vec<String>,
+}
+
+impl TypeRegistry {
+    fn new() -> Self {
+        let mut struct_names = Vec::new();
+        struct_names.push(String::from("rt_Slice"));
+        TypeRegistry {
+            struct_names,
+            symbols: Vec::new(),
+            local_types: Vec::new(),
+            vec_elems: Vec::new(),
+        }
+    }
+
+    fn reserve(&mut self, name: &str) -> Result<String, String> {
+        let c_name = sanitize_ident(name);
+        if c_name.is_empty() || c_name.as_bytes()[0] == b'_'
+            || (c_name.as_bytes()[0] >= b'0' && c_name.as_bytes()[0] <= b'9')
+            || c_name.as_bytes().starts_with(b"rt_") || is_keyword(c_name.as_str())
+        {
+            return Err(format!("reserved or invalid C identifier: {c_name}"));
+        }
+        for other in &self.symbols {
+            if other.as_str() == c_name.as_str() {
+                return Err(format!("C identifier collision: {c_name}"));
+            }
+        }
+        self.symbols.push(c_name.clone());
+        Ok(c_name)
+    }
+
+    fn register_vec_elem(&mut self, elem: &str) -> Result<String, String> {
+        if elem.is_empty() || vec_elem_from_c_ty(elem).is_some() || elem == "rt_Slice" || elem == "void *" {
+            return Err(format!("unsupported Vec element: '{elem}'"));
+        }
+        // Only scalar and flat, single-token struct types reach the helpers.
+        let vec_name = format!("rt_Vec_{elem}");
+        if !self.is_struct(vec_name.as_str()) {
+            self.vec_elems.push(String::from(elem));
+            self.struct_names.push(vec_name.clone());
+        }
+        Ok(vec_name)
+    }
+
+    fn is_struct(&self, c_ty: &str) -> bool {
+        for existing in &self.struct_names {
+            if existing.as_str() == c_ty {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn zero_init(&self, c_ty: &str) -> &'static str {
+        if self.is_struct(c_ty) {
+            "{ 0 }"
+        } else {
+            "0"
+        }
+    }
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("{msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[unconfined]
+fn load_bodies(path: &str) -> Result<(String, String, u32, usize, Bodies), String> {
+    let mut file = File::open(path).map_err(|_| format!("error: cannot open {path}"))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|_| format!("error: cannot read {path}"))?;
+
+    if let Some(len) = mir_library::without_directory(&bytes) {
+        bytes.truncate(len);
+    }
+
+    let total_len = bytes.len();
+    let (header, rest) =
+        Header::split(&bytes).ok_or_else(|| format!("error: invalid rattle file header in {path}"))?;
+    let compiler = String::from(std::str::from_utf8(header.compiler).unwrap_or("?"));
+    let kind = String::from(std::str::from_utf8(header.kind).unwrap_or("?"));
+
+    if kind.as_str() != "bodies" {
+        return Err(format!("error: expected bodies archive in {path}, got {kind}"));
+    }
+    let (_versions, after_versions) = file_header::split_versions(rest)
+        .ok_or_else(|| format!("error: invalid versions block in {path}"))?;
+    let (limits, after_limits) = codegen::split_limits(after_versions)
+        .ok_or_else(|| format!("error: invalid compilation limits block in {path}"))?;
+    let max_depth = limits.max_type_depth();
+
+    let start = bytes.len().saturating_sub(after_limits.len());
+    let shared = Arc::new(bytes);
+    let bodies: Bodies = encoding::from_shared_bytes(&shared, start)
+        .map_err(|_| format!("error: failed to decode Bodies payload in {path}"))?;
+    Ok((compiler, kind, max_depth, total_len, bodies))
+}
+
+#[unconfined]
+fn run() -> Result<(), String> {
+    let Ok(words) = std::env::try_args() else {
+        return Err(String::from("error: could not read args as UTF-8"));
+    };
+    let args: Vec<String> = words.skip(1).collect();
+    let Some(main_path) = args.first() else {
+        return Err(String::from(
+            "usage: mir2c <crate.rtb> [--dump|--emit-h|--emit-c] [--symbols <dep.rtb>]... [--header <name.h>]",
+        ));
+    };
+
+    let mut mode = String::from("--dump");
+    let mut header_name = String::from("rattle_out.h");
+    let mut symbol_paths: Vec<String> = Vec::new();
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dump" || arg == "--emit-h" || arg == "--emit-c" {
+            mode = String::from(arg);
+            i += 1;
+        } else if arg == "--symbols" {
+            if i + 1 >= args.len() {
+                return Err(String::from("error: --symbols requires a path"));
+            }
+            symbol_paths.push(args[i + 1].clone());
+            i += 2;
+        } else if arg == "--header" {
+            if i + 1 >= args.len() {
+                return Err(String::from("error: --header requires a filename"));
+            }
+            header_name = args[i + 1].clone();
+            i += 2;
+        } else {
+            return Err(format!("error: unknown argument '{arg}'"));
+        }
+    }
+
+    let (compiler, kind, max_depth, total_len, bodies) = load_bodies(main_path.as_str())?;
+    if mode.as_str() == "--dump" {
+        println!("HEADER compiler={compiler} kind={kind} bytes={total_len}");
+        println!("LIMITS max_type_depth={max_depth}");
+        dump_all(&bodies);
+        return Ok(());
+    }
+    if header_name.is_empty() || header_name.as_str() == "." || header_name.as_str() == ".." {
+        return Err(String::from("invalid header basename"));
+    }
+    for &b in header_name.as_bytes() {
+        if !ident_byte(b) && b != b'.' && b != b'-' {
+            return Err(String::from("--header expects a simple ASCII basename"));
+        }
+    }
+    for &b in compiler.as_bytes() {
+        if !ident_byte(b) {
+            return Err(String::from("invalid compiler identifier"));
+        }
+    }
+    let mut db = SymbolDb::new(symbol_paths.is_empty() && compiler.as_str() == FALLBACK_COMPILER);
+    db.ingest(&bodies);
+    for sym_path in &symbol_paths {
+        let (dep_compiler, _, _, _, dep_bodies) = load_bodies(sym_path.as_str())?;
+        if dep_compiler.as_str() != compiler.as_str() {
+            return Err(format!("compiler mismatch in {sym_path}"));
+        }
+        db.ingest(&dep_bodies);
+    }
+
+    let mut registry = TypeRegistry::new();
+    for decl in bodies.declarations() {
+        if let Declaration::Type(td) = decl.declaration.get() {
+            if td.variants.len() != 1 || td.generics.parameter_count != 0 {
+                return Err(format!("expected a non-generic single-variant type: {}", decl.name.as_str()));
+            }
+            if let Some(fields) = td.variants.copy().next() {
+                if fields.len() == 0 {
+                    return Err(format!("empty struct: {}", decl.name.as_str()));
+                }
+                for ft in fields {
+                    // Nested fields require dependency ordering and layout checks.
+                    resolve_scalar_ty(ft)?;
+                }
+            }
+            let name = registry.reserve(decl.name.as_str())?;
+            registry.struct_names.push(name.clone());
+            registry.local_types.push(IdName { id: decl.id.to_bits(), name });
+        }
+    }
+    for def in bodies.functions() {
+        if !should_skip_fn(def.name.as_str()) && def.source.is_some() {
+            registry.reserve(def.name.as_str())?;
+            db.local_fns.push(def.id.to_bits());
+            if let Some(src) = &def.source {
+                let f = src.function.get();
+                collect_term_tys(&f, &db, &mut registry)?;
+            }
+        }
+    }
+
+    // Validate the entire translation before printing even the first header byte.
+    let source = emit_source(&bodies, &db, &mut registry, compiler.as_str(), header_name.as_str())?;
+    if mode.as_str() == "--emit-h" {
+        emit_header(&bodies, &db, &mut registry, compiler.as_str(), header_name.as_str())?;
+    } else {
+        print!("{source}");
+    }
+    Ok(())
+}
+
+fn should_skip_fn(name: &str) -> bool {
+    str_ends_with(name, "::impl-Clone::clone_in_bulk")
+        || str_ends_with(name, "::impl-Clone::clone")
+        || str_ends_with(name, "::impl-Drop::drop")
+}
+
+fn ident_byte(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+        || (b >= b'0' && b <= b'9') || b == b'_'
+}
+
+fn is_keyword(name: &str) -> bool {
+    matches!(name, "auto" | "break" | "case" | "char" | "const" | "continue" | "default"
+        | "do" | "double" | "else" | "enum" | "extern" | "float" | "for" | "goto"
+        | "if" | "inline" | "int" | "long" | "register" | "restrict" | "return" | "short"
+        | "signed" | "sizeof" | "static" | "struct" | "switch" | "typedef" | "union"
+        | "unsigned" | "void" | "volatile" | "while" | "bool" | "false" | "true")
+}
+
+fn str_ends_with(haystack: &str, suffix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let s = suffix.as_bytes();
+    if s.len() > h.len() {
+        return false;
+    }
+    let off = h.len() - s.len();
+    let mut i = 0usize;
+    while i < s.len() {
+        if h[off + i] != s[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn sanitize_ident(name: &str) -> String {
+    let mut out = String::new();
+    let bytes = name.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':' {
+            out.push('_');
+            i += 2;
+        } else if (b >= b'a' && b <= b'z')
+            || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9')
+            || b == b'_'
+        {
+            out.push(b as char);
+            i += 1;
+        } else {
+            out.push('_');
+            i += 1;
+        }
+    }
+    out
+}
+
+fn header_guard(header_name: &str) -> String {
+    let mut out = String::from("RT_MIR2C_");
+    for &b in header_name.as_bytes() {
+        if b >= b'a' && b <= b'z' {
+            out.push((b - 32) as char);
+        } else if (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
+            out.push(b as char);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+fn resolve_scalar_ty(ty: Ty) -> Result<String, String> {
+    let name = match ty {
+        Ty::Unit => "uint8_t",
+        Ty::Bool => "bool",
+        Ty::Usize => "size_t",
+        Ty::Isize => "ptrdiff_t",
+        Ty::RawPointer | Ty::NonNull => "void *",
+        Ty::Int(IntTy::U8) => "uint8_t",
+        Ty::Int(IntTy::U16) => "uint16_t",
+        Ty::Int(IntTy::U32) => "uint32_t",
+        Ty::Int(IntTy::U64) => "uint64_t",
+        Ty::Int(IntTy::I8) => "int8_t",
+        Ty::Int(IntTy::I16) => "int16_t",
+        Ty::Int(IntTy::I32) => "int32_t",
+        Ty::Int(IntTy::I64) => "int64_t",
+        _ => return Err(format!("unsupported scalar or field type: {ty:?}")),
+    };
+    Ok(String::from(name))
+}
+
+fn resolve_ty(ty: Ty, terms: &[String]) -> Result<String, String> {
+    if let Ty::Term(idx) = ty {
+        if let Some(name) = terms.get(idx as usize) {
+            if !name.is_empty() && name.as_bytes()[0] != b'@' {
+                return Ok(name.clone());
+            }
+        }
+        return Err(format!("unresolved type term {idx}"));
+    }
+    resolve_scalar_ty(ty)
+}
+
+fn collect_term_tys(
+    f: &Function<'_>,
+    db: &SymbolDb,
+    registry: &mut TypeRegistry,
+) -> Result<Vec<String>, String> {
+    if f.generics.parameter_count != 0 || !matches!(&f.entry, &Entry::Start) {
+        return Err(String::from("generic or resumable function"));
+    }
+    // Preserve term indices. Allocator/witness markers are never C types.
+    let mut out: Vec<String> = Vec::new();
+    for term in f.generics.terms.copy() {
+        let resolved = match term {
+            Term::Named(id, mut args) => {
+                let bits = id.to_bits();
+                if db.is_slice_decl(bits) || db.is_vec_decl(bits) {
+                    let Some(index) = args.next() else {
+                        return Err(String::from("missing element type"));
+                    };
+                    let elem = resolve_ty(Ty::Term(index), &out)?;
+                    if db.is_slice_decl(bits) {
+                        if args.len() != 0 {
+                            return Err(String::from("unexpected slice arguments"));
+                        }
+                        String::from("rt_Slice")
+                    } else {
+                        let (Some(alloc), Some(witness)) = (args.next(), args.next()) else {
+                            return Err(String::from("missing Vec allocator arguments"));
+                        };
+                        if args.len() != 0
+                            || out.get(alloc as usize).map(|s| s.as_str()) != Some("@global")
+                            || out.get(witness as usize).map(|s| s.as_str()) != Some("@allocator")
+                        {
+                            return Err(String::from("unsupported Vec allocator"));
+                        }
+                        registry.register_vec_elem(elem.as_str())?
+                    }
+                } else if args.len() != 0 {
+                    return Err(format!("unsupported generic type {bits}"));
+                } else if db.decl_name(bits) == Some("alloc::alloc::Global")
+                    || (db.use_fallback && bits == 17794180179280298603)
+                {
+                    String::from("@global")
+                } else {
+                    let mut found = String::new();
+                    for item in &registry.local_types {
+                        if item.id == bits {
+                            found = item.name.clone();
+                        }
+                    }
+                    if found.is_empty() {
+                        return Err(format!("unresolved or external type {bits}"));
+                    }
+                    found
+                }
+            }
+            Term::Type(inner) => resolve_ty(inner, &out)?,
+            Term::Impl(id, args) => {
+                let bits = id.to_bits();
+                if args.len() != 0 || !(db.decl_name(bits) == Some("alloc::alloc::impl-Allocator-for-Global")
+                    || (db.use_fallback && bits == 1494803350192591208))
+                {
+                    return Err(format!("unsupported witness {bits}"));
+                }
+                String::from("@allocator")
+            }
+            other => return Err(format!("unsupported term: {other:?}")),
+        };
+        out.push(resolved);
+    }
+    Ok(out)
+}
+
+fn format_signature(c_name: &str, f: &Function<'_>, terms: &[String]) -> Result<String, String> {
+    let ret_ty = resolve_ty(f.result, terms)?;
+    let mut sig = format!("{ret_ty} {c_name}(");
+    if f.parameters.len() == 0 {
+        sig.push_str("void");
+    }
+    let mut i = 0usize;
+    for ty in f.parameters.copy() {
+        if i > 0 {
+            sig.push_str(", ");
+        }
+        sig.push_str(&format!("{} L{i}", resolve_ty(ty, terms)?));
+        i += 1;
+    }
+    sig.push(')');
+    Ok(sig)
+}
+
+fn vec_elem_from_c_ty(c_ty: &str) -> Option<&str> {
+    let prefix = b"rt_Vec_";
+    let b = c_ty.as_bytes();
+    if b.len() <= prefix.len() {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < prefix.len() {
+        if b[i] != prefix[i] {
+            return None;
+        }
+        i += 1;
+    }
+    Some(&c_ty[prefix.len()..])
+}
+
+#[unconfined]
+fn emit_header(
+    bodies: &Bodies,
+    db: &SymbolDb,
+    registry: &mut TypeRegistry,
+    compiler: &str,
+    header_name: &str,
+) -> Result<(), String> {
+    let guard = header_guard(header_name);
+    println!("/* Generated by rattle-mir2c from Rattle MIR (compiler {compiler}) */");
+    println!("#ifndef {guard}");
+    println!("#define {guard}");
+    println!();
+    println!("#include <stdbool.h>");
+    println!("#include <stddef.h>");
+    println!("#include <stdint.h>");
+    println!("#if SIZE_MAX != UINT64_MAX || PTRDIFF_MAX != INT64_MAX");
+    println!("#error \"mir2c requires a 64-bit target\"");
+    println!("#endif");
+    println!("/* Callers must satisfy the source requires clauses. C does not check them. */");
+    println!();
+    println!("#ifdef __cplusplus");
+    println!("extern \"C\" {{");
+    println!("#endif");
+    println!();
+
+    for decl in bodies.declarations() {
+        if let Declaration::Type(td) = decl.declaration.get() {
+            if td.variants.len() == 1 {
+                let c_name = sanitize_ident(decl.name.as_str());
+                println!("/* {} */", decl.name.as_str());
+                println!("typedef struct {{");
+                if let Some(fields) = td.variants.copy().next() {
+                    let mut idx = 0usize;
+                    for ft in fields {
+                        println!("    {} f{idx};", resolve_scalar_ty(ft)?);
+                        idx += 1;
+                    }
+                }
+                println!("}} {c_name};");
+                println!();
+            }
+        }
+    }
+
+    println!("typedef struct {{");
+    println!("    const void *f0;");
+    println!("    size_t f1;");
+    println!("}} rt_Slice;");
+    println!();
+
+    for elem in &registry.vec_elems {
+        println!("typedef struct {{");
+        println!("    {elem} *ptr;");
+        println!("    size_t len;");
+        println!("    size_t cap;");
+        println!("}} rt_Vec_{elem};");
+        println!("void rt_vec_{elem}_free(rt_Vec_{elem} *v);");
+        println!();
+    }
+
+    for def in bodies.functions() {
+        if should_skip_fn(def.name.as_str()) {
+            continue;
+        }
+        if let Some(src) = &def.source {
+            let f = src.function.get();
+            let term_tys = collect_term_tys(&f, db, registry)?;
+            let c_name = sanitize_ident(def.name.as_str());
+            println!("{};", format_signature(c_name.as_str(), &f, &term_tys)?);
+        }
+    }
+
+    println!();
+    println!("#ifdef __cplusplus");
+    println!("}}");
+    println!("#endif");
+    println!();
+    println!("#endif /* {guard} */");
+    Ok(())
+}
+
+#[unconfined]
+fn emit_source(
+    bodies: &Bodies,
+    db: &SymbolDb,
+    registry: &mut TypeRegistry,
+    compiler: &str,
+    header_name: &str,
+) -> Result<String, String> {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "/* Generated by rattle-mir2c from Rattle MIR (compiler {compiler}) */\n"
+    ));
+    out.push_str(&format!("#include \"{header_name}\"\n"));
+    if !registry.vec_elems.is_empty() {
+        out.push_str("#include <stdlib.h>\n");
+    }
+    out.push('\n');
+
+    for elem in &registry.vec_elems {
+        out.push_str(&format!("static rt_Vec_{elem} rt_vec_{elem}_new(void) {{\n"));
+        out.push_str(&format!("    rt_Vec_{elem} v = {{ NULL, 0, 0 }};\n"));
+        out.push_str("    return v;\n");
+        out.push_str("}\n\n");
+
+        out.push_str(&format!(
+            "static void rt_vec_{elem}_push(rt_Vec_{elem} *v, {elem} item) {{\n"
+        ));
+        out.push_str("    if (v->len == v->cap) {\n");
+        out.push_str("        if (v->cap > SIZE_MAX / 2) abort();\n");
+        out.push_str("        size_t next_cap = v->cap == 0 ? 8 : v->cap * 2;\n");
+        out.push_str("        if (next_cap > SIZE_MAX / sizeof(*v->ptr)) abort();\n");
+        out.push_str(&format!(
+            "        {elem} *next = ({elem} *)realloc(v->ptr, next_cap * sizeof({elem}));\n"
+        ));
+        out.push_str("        if (next == NULL) {\n");
+        out.push_str("            abort();\n");
+        out.push_str("        }\n");
+        out.push_str("        v->ptr = next;\n");
+        out.push_str("        v->cap = next_cap;\n");
+        out.push_str("    }\n");
+        out.push_str("    v->ptr[v->len] = item;\n");
+        out.push_str("    v->len += 1;\n");
+        out.push_str("}\n\n");
+
+        out.push_str(&format!("void rt_vec_{elem}_free(rt_Vec_{elem} *v) {{\n"));
+        out.push_str("    if (v == NULL) return;\n");
+        out.push_str("    free(v->ptr);\n");
+        out.push_str("    v->ptr = NULL;\n");
+        out.push_str("    v->len = 0;\n");
+        out.push_str("    v->cap = 0;\n");
+        out.push_str("}\n\n");
+    }
+
+    for def in bodies.functions() {
+        if should_skip_fn(def.name.as_str()) {
+            continue;
+        }
+        let Some(src) = &def.source else {
+            continue;
+        };
+        let f = src.function.get();
+        let term_tys = collect_term_tys(&f, db, registry)?;
+        let c_name = sanitize_ident(def.name.as_str());
+        let mut local_tys = Vec::new();
+        for ty in f.parameters.copy() {
+            local_tys.push(resolve_ty(ty, &term_tys)?);
+        }
+        let param_count = local_tys.len();
+        for ty in f.variables.copy() {
+            local_tys.push(resolve_ty(ty, &term_tys)?);
+        }
+        mark_slice_pointers(&f, &mut local_tys)?;
+
+        out.push_str(&format_signature(c_name.as_str(), &f, &term_tys)?);
+        out.push_str(" {\n");
+
+        let mut p_idx = 0usize;
+        while p_idx < param_count {
+            out.push_str(&format!("    (void)L{p_idx};\n"));
+            p_idx += 1;
+        }
+
+        let mut local_num = param_count;
+        while local_num < local_tys.len() {
+            let ty_str = local_tys[local_num].as_str();
+            out.push_str(&format!(
+                "    {ty_str} L{local_num} = {};\n",
+                registry.zero_init(ty_str)
+            ));
+            out.push_str(&format!("    (void)L{local_num};\n"));
+            local_num += 1;
+        }
+
+        let mut state = ScopeState::new();
+        emit_body(
+            f.body,
+            &term_tys,
+            &local_tys,
+            db,
+            registry,
+            &mut state,
+            1,
+            &mut out,
+        )?;
+        out.push_str("}\n\n");
+    }
+
+    // Keep one final newline after the last emitted definition.
+    if str_ends_with(out.as_str(), "\n\n") {
+        out.pop();
+    }
+    Ok(out)
+}
+
+fn push_indent(out: &mut String, depth: usize) {
+    let mut i = 0usize;
+    while i < depth {
+        out.push_str("    ");
+        i += 1;
+    }
+}
+
+// The slice ABI exposes a read-only pointer. Preserve that qualifier through
+// copies and address calculations, including nested branches and loops.
+fn mark_slice_pointers(f: &Function<'_>, locals: &mut [String]) -> Result<(), String> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for stmt in AllStatements::new(f.body.clone()) {
+            if let Statement::Assign(dst, rv) = stmt {
+                let readonly = match rv {
+                    Rvalue::Extract(Operand::Copy(src), 0, 0) => local_ty(src, locals)? == "rt_Slice",
+                    Rvalue::Operand(Operand::Copy(src)) => local_ty(src, locals)? == "const void *",
+                    Rvalue::AddressOf(place) => is_readonly(place.pointer, locals)?,
+                    _ => false,
+                };
+                if readonly && local_ty(dst, locals)? == "void *" {
+                    locals[dst as usize] = String::from("const void *");
+                    changed = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn local_ty(local: u32, locals: &[String]) -> Result<&str, String> {
+    match locals.get(local as usize) {
+        Some(s) => Ok(s.as_str()),
+        None => Err(format!("unknown local L{local}")),
+    }
+}
+
+fn is_readonly(op: Operand, locals: &[String]) -> Result<bool, String> {
+    if let Operand::Copy(src) = op {
+        return Ok(local_ty(src, locals)? == "const void *");
+    }
+    Ok(false)
+}
+
+fn emit_operand(op: Operand) -> Result<String, String> {
+    match op {
+        Operand::Copy(local) => Ok(format!("L{local}")),
+        Operand::Constant(ty, bits) => match ty {
+            Ty::Bool => Ok(String::from(if bits == 0 { "false" } else { "true" })),
+            Ty::Unit => Ok(String::from("((uint8_t)0)")),
+            Ty::RawPointer if bits == 0 => Ok(String::from("NULL")),
+            Ty::Int(_) | Ty::Usize | Ty::Isize => Ok(format!("(({}){bits}ULL)", resolve_scalar_ty(ty)?)),
+            _ => Err(format!("unsupported constant type: {ty:?}")),
+        },
+        Operand::WideConstant(_, _) => Err(String::from("unsupported wide constant")),
+    }
+}
+
+fn operand_c_ty(op: Operand, local_tys: &[String], term_tys: &[String]) -> Result<String, String> {
+    match op {
+        Operand::Copy(local) => Ok(String::from(local_ty(local, local_tys)?)),
+        Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => resolve_ty(ty, term_tys),
+    }
+}
+
+// Calls to primitive methods survive in .rtb even when the method's
+// implementation in core is just a unary MIR operation.
+fn bit_count_method(name: &str, input: &str) -> Option<(UnaryOp, Ty)> {
+    let (path, ty) = match input {
+        "uint8_t" => ("bits::impl-u8-2", Ty::Int(IntTy::U8)),
+        "uint16_t" => ("bits::impl-u16-2", Ty::Int(IntTy::U16)),
+        "uint32_t" => ("bits::impl-u32-2", Ty::Int(IntTy::U32)),
+        "uint64_t" => ("bits::impl-u64-2", Ty::Int(IntTy::U64)),
+        "int8_t" => ("direct::impl-i8", Ty::Int(IntTy::I8)),
+        "int16_t" => ("direct::impl-i16", Ty::Int(IntTy::I16)),
+        "int32_t" => ("direct::impl-i32", Ty::Int(IntTy::I32)),
+        "int64_t" => ("direct::impl-i64", Ty::Int(IntTy::I64)),
+        "size_t" => ("direct::impl-usize", Ty::Usize),
+        "ptrdiff_t" => ("direct::impl-isize", Ty::Isize),
+        _ => return None,
+    };
+    if name == format!("core::num::{path}::leading_zeros").as_str() {
+        Some((UnaryOp::LeadingZeros, ty))
+    } else if name == format!("core::num::{path}::trailing_zeros").as_str() {
+        Some((UnaryOp::TrailingZeros, ty))
+    } else if name == format!("core::num::{path}::count_ones").as_str() {
+        Some((UnaryOp::CountOnes, ty))
+    } else {
+        None
+    }
+}
+
+fn emit_unary_expr(uop: UnaryOp, ty: Ty, op: Operand, term_tys: &[String]) -> Result<String, String> {
+    let s = emit_operand(op)?;
+    let c_ty = resolve_ty(ty, term_tys)?;
+    match uop {
+        UnaryOp::Neg => Err(String::from("unsupported negation")),
+        UnaryOp::Not => match ty {
+            Ty::Bool => Ok(format!("(!({s}))")),
+            _ => Ok(format!("({c_ty})(~({s}))")),
+        },
+        UnaryOp::LeadingZeros | UnaryOp::TrailingZeros | UnaryOp::CountOnes => {
+            let width = match ty {
+                Ty::Int(ity) => ity.width(),
+                Ty::Usize | Ty::Isize => 64,
+                _ => return Err(format!("unsupported bit count type: {ty:?}")),
+            };
+            // Remove sign extension before widening. Zero never reaches clz/ctz.
+            let value = format!("((uint{width}_t)({s}))");
+            let count = match uop {
+                UnaryOp::LeadingZeros => format!("({value} == 0 ? {width} : __builtin_clzll({value}) - (64 - {width}))"),
+                UnaryOp::TrailingZeros => format!("({value} == 0 ? {width} : __builtin_ctzll({value}))"),
+                _ => format!("__builtin_popcountll({value})"),
+            };
+            Ok(format!("((uint32_t){count})"))
+        }
+        UnaryOp::SwapBytes => match ty {
+            Ty::Int(IntTy::U16) | Ty::Int(IntTy::I16) => Ok(format!("({c_ty})__builtin_bswap16((uint16_t)({s}))")),
+            Ty::Int(IntTy::U32) | Ty::Int(IntTy::I32) => Ok(format!("({c_ty})__builtin_bswap32((uint32_t)({s}))")),
+            Ty::Int(IntTy::U64) | Ty::Int(IntTy::I64) => Ok(format!("({c_ty})__builtin_bswap64((uint64_t)({s}))")),
+            _ => Err(format!("unsupported SwapBytes type: {ty:?}")),
+        },
+        other => Err(format!("unsupported unary op: {other:?}")),
+    }
+}
+
+fn emit_binary_expr(
+    op: BinaryOp,
+    ty: Ty,
+    a: Operand,
+    b: Operand,
+    term_tys: &[String],
+) -> Result<String, String> {
+    let c_ty = resolve_ty(ty, term_tys)?;
+    let a_s = emit_operand(a)?;
+    let b_s = emit_operand(b)?;
+    match op {
+        BinaryOp::Add(Mode::Strict) => Ok(format!("({c_ty})(({a_s}) + ({b_s}))")),
+        BinaryOp::Sub(Mode::Strict) => Ok(format!("({c_ty})(({a_s}) - ({b_s}))")),
+        // In C, uint16_t operands can promote to signed int before multiplication.
+        BinaryOp::Mul(Mode::Strict) if ty == Ty::Int(IntTy::U16) =>
+            Ok(format!("({c_ty})((uint32_t)({a_s}) * (uint32_t)({b_s}))")),
+        BinaryOp::Mul(Mode::Strict) => Ok(format!("({c_ty})(({a_s}) * ({b_s}))")),
+        BinaryOp::Div(Mode::Strict) => Ok(format!("({c_ty})(({a_s}) / ({b_s}))")),
+        BinaryOp::Rem(Mode::Strict) => Ok(format!("({c_ty})(({a_s}) % ({b_s}))")),
+        BinaryOp::BitAnd => Ok(format!("({c_ty})(({a_s}) & ({b_s}))")),
+        BinaryOp::BitOr => Ok(format!("({c_ty})(({a_s}) | ({b_s}))")),
+        BinaryOp::BitXor => Ok(format!("({c_ty})(({a_s}) ^ ({b_s}))")),
+        BinaryOp::Min(Mode::Strict) => Ok(format!("(({a_s}) < ({b_s}) ? ({a_s}) : ({b_s}))")),
+        BinaryOp::Max(Mode::Strict) => Ok(format!("(({a_s}) > ({b_s}) ? ({a_s}) : ({b_s}))")),
+        BinaryOp::Eq => Ok(format!("(({a_s}) == ({b_s}))")),
+        BinaryOp::Ne => Ok(format!("(({a_s}) != ({b_s}))")),
+        BinaryOp::Lt => Ok(format!("(({a_s}) < ({b_s}))")),
+        BinaryOp::Le => Ok(format!("(({a_s}) <= ({b_s}))")),
+        BinaryOp::Gt => Ok(format!("(({a_s}) > ({b_s}))")),
+        BinaryOp::Ge => Ok(format!("(({a_s}) >= ({b_s}))")),
+        other => Err(format!("unsupported binary op: {other:?}")),
+    }
+}
+
+fn emit_place_addr(place: &Place<'_>, term_tys: &[String], is_const: bool) -> Result<String, String> {
+    let base_ty = resolve_ty(place.ty, term_tys)?;
+    let qual = if is_const { "const " } else { "" };
+    let mut expr = format!("(({qual}{base_ty} *)({}))", emit_operand(place.pointer)?);
+    for proj in place.projections.copy() {
+        match proj {
+            Projection::Further(idx) | Projection::Element(idx) => {
+                expr = format!("(({expr}) + ({}))", emit_operand(idx)?);
+            }
+            Projection::Field(_, f_idx) => {
+                expr = format!("(&(({expr})->f{f_idx}))");
+            }
+            Projection::Unaligned => return Err(String::from("unsupported unaligned memory access")),
+        }
+    }
+    Ok(expr)
+}
+
+fn emit_rvalue_expr(
+    local_tys: &[String],
+    rv: &Rvalue<'_>,
+    term_tys: &[String],
+) -> Result<String, String> {
+    match rv {
+        Rvalue::Operand(op) => emit_operand(*op),
+        Rvalue::Unary(uop, ty, op) => emit_unary_expr(*uop, *ty, *op, term_tys),
+        Rvalue::Binary(bop, ty, a, b) => emit_binary_expr(*bop, *ty, *a, *b, term_tys),
+        Rvalue::Cast(from_ty, to_ty, op) | Rvalue::TruncatingCast(from_ty, to_ty, op) => {
+            resolve_ty(*from_ty, term_tys)?;
+            Ok(format!("({})({})", resolve_ty(*to_ty, term_tys)?, emit_operand(*op)?))
+        }
+        Rvalue::Extract(op, 0, field) => Ok(format!("(({}).f{field})", emit_operand(*op)?)),
+        Rvalue::Construct(ty, 0, ops) => {
+            let c_ty = resolve_ty(*ty, term_tys)?;
+            let mut s = format!("({c_ty}){{ ");
+            let mut i = 0usize;
+            for item in ops.copy() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                s.push_str(&emit_operand(item)?);
+                i += 1;
+            }
+            s.push_str(" }");
+            Ok(s)
+        }
+        Rvalue::AddressOf(place) => {
+            let readonly = is_readonly(place.pointer, local_tys)?;
+            let addr = emit_place_addr(place, term_tys, readonly)?;
+            Ok(addr)
+        }
+        Rvalue::Load(place) => {
+            let addr = emit_place_addr(place, term_tys, true)?;
+            Ok(format!("(*({addr}))"))
+        }
+        Rvalue::SizeOf(ty) => Ok(format!("((size_t)sizeof({}))", resolve_ty(*ty, term_tys)?)),
+        Rvalue::AlignOf(ty) => Ok(format!("((size_t)_Alignof({}))", resolve_ty(*ty, term_tys)?)),
+        other => Err(format!("unsupported rvalue in rattle-mir2c: {other:?}")),
+    }
+}
+
+fn emit_body(
+    body: Body<'_>,
+    term_tys: &[String],
+    local_tys: &[String],
+    db: &SymbolDb,
+    registry: &TypeRegistry,
+    state: &mut ScopeState,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), String> {
+    for stmt in body {
+        emit_stmt(stmt, term_tys, local_tys, db, registry, state, depth, out)?;
+    }
+    Ok(())
+}
+
+fn emit_stmt(
+    stmt: Statement<'_>,
+    term_tys: &[String],
+    local_tys: &[String],
+    db: &SymbolDb,
+    registry: &TypeRegistry,
+    state: &mut ScopeState,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), String> {
+    match stmt {
+        Statement::Assign(local, rv) => {
+            local_ty(local, local_tys)?;
+            let expr = emit_rvalue_expr(local_tys, &rv, term_tys)?;
+            push_indent(out, depth);
+            out.push_str(&format!("L{local} = {expr};\n"));
+            Ok(())
+        }
+        Statement::Store(place, op) => {
+            if is_readonly(place.pointer, local_tys)? {
+                return Err(String::from("store through shared slice"));
+            }
+            let addr = emit_place_addr(&place, term_tys, false)?;
+            push_indent(out, depth);
+            out.push_str(&format!("*({addr}) = {};\n", emit_operand(op)?));
+            Ok(())
+        }
+        Statement::WithStorage(local, ty, body) => {
+            let slot_id = state.alloc_slot();
+            let c_ty = resolve_ty(ty, term_tys)?;
+            push_indent(out, depth);
+            out.push_str("{\n");
+            push_indent(out, depth + 1);
+            out.push_str(&format!(
+                "{c_ty} _slot_{slot_id} = {};\n",
+                registry.zero_init(c_ty.as_str())
+            ));
+            push_indent(out, depth + 1);
+            out.push_str(&format!("L{local} = (void *)&_slot_{slot_id};\n"));
+            emit_body(body, term_tys, local_tys, db, registry, state, depth + 1, out)?;
+            push_indent(out, depth);
+            out.push_str("}\n");
+            Ok(())
+        }
+        Statement::Call(dst, fref, ops) => {
+            let mut arg_ops: Vec<Operand> = Vec::new();
+            let mut arg_strs: Vec<String> = Vec::new();
+            for op in ops {
+                arg_strs.push(emit_operand(op)?);
+                arg_ops.push(op);
+            }
+            push_indent(out, depth);
+            match fref {
+                FunctionRef::Function(id, _) => {
+                    let bits = id.to_bits();
+                    if db.is_builtin(bits, "core::slice::impl-RefSlice-a-T-3::len", FALLBACK_SLICE_LEN_ID) {
+                        if arg_ops.len() != 1 || operand_c_ty(arg_ops[0], local_tys, term_tys)?.as_str() != "rt_Slice" {
+                            return Err(String::from("invalid RefSlice::len arguments"));
+                        }
+                        out.push_str(&format!("L{dst} = ({}).f1;\n", arg_strs[0]));
+                    } else if db.is_builtin(bits, "alloc::vec::impl-Vec-T::new", FALLBACK_VEC_NEW_ID) {
+                        if !arg_ops.is_empty() {
+                            return Err(String::from("invalid Vec::new arguments"));
+                        }
+                        let dst_ty = local_ty(dst, local_tys)?;
+                        let Some(elem) = vec_elem_from_c_ty(dst_ty) else {
+                            return Err(format!("Vec::new destination L{dst} has non-Vec type '{dst_ty}'"));
+                        };
+                        out.push_str(&format!("L{dst} = rt_vec_{elem}_new();\n"));
+                    } else if db.is_builtin(bits, "alloc::vec::impl-Vec-T-A::push", FALLBACK_VEC_PUSH_ID) {
+                        if arg_ops.len() != 2 || operand_c_ty(arg_ops[0], local_tys, term_tys)?.as_str() != "void *" {
+                            return Err(String::from("invalid Vec::push arguments"));
+                        }
+                        let elem = operand_c_ty(arg_ops[1], local_tys, term_tys)?;
+                        if !registry.is_struct(format!("rt_Vec_{elem}").as_str()) {
+                            return Err(format!("unknown Vec element '{elem}'"));
+                        }
+                        out.push_str(&format!(
+                            "rt_vec_{elem}_push((rt_Vec_{elem} *)({}), {});\n",
+                            arg_strs[0], arg_strs[1]
+                        ));
+                        push_indent(out, depth);
+                        out.push_str(&format!("L{dst} = 0;\n"));
+                    } else if let Some(target_name) = db.fn_name(bits) {
+                        if !db.is_local(bits) {
+                            if arg_ops.len() == 1 && local_ty(dst, local_tys)? == "uint32_t" {
+                                let ty = operand_c_ty(arg_ops[0], local_tys, term_tys)?;
+                                if let Some((op, input_ty)) = bit_count_method(target_name, ty.as_str()) {
+                                    let expr = emit_unary_expr(op, input_ty, arg_ops[0], term_tys)?;
+                                    out.push_str(&format!("L{dst} = {expr};\n"));
+                                    return Ok(());
+                                }
+                            }
+                            return Err(format!("unsupported external or skipped call: {target_name}"));
+                        }
+                        let c_target = sanitize_ident(target_name);
+                        out.push_str(&format!("L{dst} = {c_target}("));
+                        let mut i = 0usize;
+                        while i < arg_strs.len() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            out.push_str(&arg_strs[i]);
+                            i += 1;
+                        }
+                        out.push_str(");\n");
+                    } else {
+                        return Err(format!("unknown call target ItemId {bits}"));
+                    }
+                    Ok(())
+                }
+                other => Err(format!("unsupported FunctionRef: {other:?}")),
+            }
+        }
+        Statement::Cond(op, then_body, else_body) => {
+            push_indent(out, depth);
+            out.push_str(&format!("if ({}) {{\n", emit_operand(op)?));
+            emit_body(then_body, term_tys, local_tys, db, registry, state, depth + 1, out)?;
+            push_indent(out, depth);
+            out.push_str("} else {\n");
+            emit_body(else_body, term_tys, local_tys, db, registry, state, depth + 1, out)?;
+            push_indent(out, depth);
+            out.push_str("}\n");
+            Ok(())
+        }
+        Statement::Switch(op, arms, fallback) => {
+            let ty = operand_c_ty(op, local_tys, term_tys)?;
+            if ty.as_bytes()[0] != b'u' && ty.as_str() != "size_t" && ty.as_str() != "bool" {
+                return Err(format!("unsupported switch type: {ty}"));
+            }
+            push_indent(out, depth);
+            out.push_str(&format!("switch ((uint64_t)({})) {{\n", emit_operand(op)?));
+            for arm in arms {
+                let Arm { keys, body } = arm;
+                for k in keys {
+                    if k > u64::MAX as u128 {
+                        return Err(String::from("switch key exceeds 64 bits"));
+                    }
+                    push_indent(out, depth + 1);
+                    out.push_str(&format!("case {}ULL:\n", k as u64));
+                }
+                push_indent(out, depth + 1);
+                out.push_str("{\n");
+                emit_body(body, term_tys, local_tys, db, registry, state, depth + 2, out)?;
+                push_indent(out, depth + 2);
+                out.push_str("break;\n");
+                push_indent(out, depth + 1);
+                out.push_str("}\n");
+            }
+            push_indent(out, depth + 1);
+            out.push_str("default: {\n");
+            emit_body(fallback, term_tys, local_tys, db, registry, state, depth + 2, out)?;
+            push_indent(out, depth + 2);
+            out.push_str("break;\n");
+            push_indent(out, depth + 1);
+            out.push_str("}\n");
+            push_indent(out, depth);
+            out.push_str("}\n");
+            Ok(())
+        }
+        Statement::Block(body) => {
+            let id = state.alloc_id();
+            state.scopes.push(ScopeEntry {
+                is_loop: false,
+                id,
+                used: false,
+            });
+            let mut inner = String::new();
+            emit_body(body, term_tys, local_tys, db, registry, state, depth + 1, &mut inner)?;
+            let used = match state.scopes.pop() {
+                Some(entry) => entry.used,
+                None => false,
+            };
+            push_indent(out, depth);
+            out.push_str("{\n");
+            out.push_str(&inner);
+            push_indent(out, depth);
+            out.push_str("}\n");
+            if used {
+                push_indent(out, depth);
+                out.push_str(&format!("blk_end_{id}:;\n"));
+            }
+            Ok(())
+        }
+        Statement::Loop(body) => {
+            let id = state.alloc_id();
+            state.scopes.push(ScopeEntry {
+                is_loop: true,
+                id,
+                used: true,
+            });
+            push_indent(out, depth);
+            out.push_str(&format!("loop_top_{id}:;\n"));
+            push_indent(out, depth);
+            out.push_str("{\n");
+            emit_body(body, term_tys, local_tys, db, registry, state, depth + 1, out)?;
+            push_indent(out, depth + 1);
+            out.push_str(&format!("goto loop_top_{id};\n"));
+            push_indent(out, depth);
+            out.push_str("}\n");
+            let _ = state.scopes.pop();
+            Ok(())
+        }
+        Statement::Exit(exit_depth) => {
+            let d = exit_depth as usize;
+            if d >= state.scopes.len() {
+                return Err(format!(
+                    "Exit({exit_depth}) exceeds scope depth {}",
+                    state.scopes.len()
+                ));
+            }
+            let target_idx = state.scopes.len() - 1 - d;
+            state.scopes[target_idx].used = true;
+            let is_loop = state.scopes[target_idx].is_loop;
+            let id = state.scopes[target_idx].id;
+            push_indent(out, depth);
+            if is_loop {
+                out.push_str(&format!("goto loop_top_{id};\n"));
+            } else {
+                out.push_str(&format!("goto blk_end_{id};\n"));
+            }
+            Ok(())
+        }
+        Statement::Return(op) => {
+            push_indent(out, depth);
+            out.push_str(&format!("return {};\n", emit_operand(op)?));
+            Ok(())
+        }
+        Statement::Abort(_) => {
+            push_indent(out, depth);
+            out.push_str("__builtin_trap();\n");
+            Ok(())
+        }
+        Statement::Unreachable => {
+            push_indent(out, depth);
+            out.push_str("__builtin_unreachable();\n");
+            Ok(())
+        }
+        other => Err(format!("unsupported statement in rattle-mir2c: {other:?}")),
+    }
+}
+
+#[unconfined]
+fn dump_all(bodies: &Bodies) {
+    println!("ROOTS count={}", bodies.roots().len());
+    for root_id in bodies.roots() {
+        println!("  root id={}", root_id.to_bits());
+    }
+    println!("\n=== DECLARATIONS ({}) ===", bodies.declarations().len());
+    for decl in bodies.declarations() {
+        println!(
+            "DECL id={} name={} {:?}",
+            decl.id.to_bits(),
+            decl.name.as_str(),
+            decl.declaration.get()
+        );
+    }
+    println!("\n=== FUNCTIONS ({}) ===", bodies.functions().len());
+    for def in bodies.functions() {
+        println!("FN id={} name={}", def.id.to_bits(), def.name.as_str());
+        if let Some(src) = &def.source {
+            let f = src.function.get();
+            println!("  generics: {:?}", f.generics);
+            println!("  params: {:?}", f.parameters);
+            println!("  result: {:?}", f.result);
+            println!("  variables: {:?}", f.variables);
+            println!("  entry: {:?}", f.entry);
+            dump_body_debug(f.body, 4);
+        }
+    }
+}
+
+#[unconfined]
+fn indent(depth: usize) {
+    let mut i = 0;
+    while i < depth {
+        print!(" ");
+        i += 1;
+    }
+}
+
+#[unconfined]
+fn dump_body_debug(body: Body<'_>, depth: usize) {
+    for stmt in body {
+        match stmt {
+            Statement::WithStorage(local, ty, b) => {
+                indent(depth);
+                println!("WithStorage({local}, {ty:?}) {{");
+                dump_body_debug(b, depth + 2);
+                indent(depth);
+                println!("}}");
+            }
+            Statement::Block(b) => {
+                indent(depth);
+                println!("Block {{");
+                dump_body_debug(b, depth + 2);
+                indent(depth);
+                println!("}}");
+            }
+            Statement::Loop(b) => {
+                indent(depth);
+                println!("Loop {{");
+                dump_body_debug(b, depth + 2);
+                indent(depth);
+                println!("}}");
+            }
+            Statement::Cond(op, tb, eb) => {
+                indent(depth);
+                println!("Cond({op:?}) {{");
+                dump_body_debug(tb, depth + 2);
+                indent(depth);
+                println!("}} else {{");
+                dump_body_debug(eb, depth + 2);
+                indent(depth);
+                println!("}}");
+            }
+            Statement::Switch(op, arms, fb) => {
+                indent(depth);
+                println!("Switch({op:?}) {{");
+                for arm in arms {
+                    let Arm { keys, body } = arm;
+                    indent(depth + 2);
+                    println!("Arm({keys:?}) {{");
+                    dump_body_debug(body, depth + 4);
+                    indent(depth + 2);
+                    println!("}}");
+                }
+                indent(depth + 2);
+                println!("Default {{");
+                dump_body_debug(fb, depth + 4);
+                indent(depth + 2);
+                println!("}}");
+                indent(depth);
+                println!("}}");
+            }
+            other => {
+                indent(depth);
+                println!("{other:?}");
+            }
+        }
+    }
+}

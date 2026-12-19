@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_take, drop_next, take_next
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (
+  auto,
+  with_elements,
+  with_lists,
+  append-nil,
+  append_assoc,
+  at_front,
+  at_back,
+  at_bound,
+  at_take,
+  drop_next,
+  take_next
+)

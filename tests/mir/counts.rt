@@ -1,0 +1,17 @@
+#![targets("x86_64-linux")]
+
+pub fn leading(x: u8) -> u32 { x.leading_zeros() }
+pub fn trailing(x: u16) -> u32 { x.trailing_zeros() }
+pub fn ones(x: i8) -> u32 { x.count_ones() }
+pub fn long_ones(x: i64) -> u32 { x.count_ones() }
+pub fn word(x: usize) -> u32 { x.leading_zeros() }
+
+// A user-defined constructor must not dispatch to alloc::vec::Vec::new.
+#[derive(Copy, Clone, Drop)]
+pub struct Vec2 { pub x: i32, pub y: i32 }
+
+impl Vec2 {
+    pub fn new(x: i32, y: i32) -> Self { Vec2 { x, y } }
+}
+
+pub fn point(x: i32) -> Vec2 { Vec2::new(x, 7) }

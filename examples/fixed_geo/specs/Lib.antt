@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use
+    List, Option, Some, pos, ℕ, ℤ, ◌-ℤ◌, ◌≡◌, ◌≤ℤ◌
+from Rattle.fixed_geo.types use Point2D
+from native.List use get_elem?
+
+-- Valid bounded micro-unit coordinate: [-180_000_000, +180_000_000]
+abbrev pub ValidCoord : ℤ → Type 0
+ValidCoord c = (pos 0 -ℤ pos 180000000 ≤ℤ c) × (c ≤ℤ pos 180000000)
+
+-- Valid 2D point where both components satisfy ValidCoord
+abbrev pub ValidPoint : Point2D → Type 0
+ValidPoint p = ValidCoord p.x × ValidCoord p.y
+
+-- Every vertex in a path satisfies ValidPoint
+abbrev pub AllValidPoints : List Point2D → Type 0
+AllValidPoints pts = (i : ℕ) (p : Point2D) → get_elem? pts i ≡ Some p → ValidPoint p

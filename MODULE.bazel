@@ -1,0 +1,10 @@
+# External Bazel module wiring rattle-mir2c to a bootstrapped anthropics/rattle checkout.
+# Adjust `path` if your rattle checkout lives somewhere other than ../rattle/rattle.
+
+module(name = "rattle_mir2c", version = "0.1.0")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
