@@ -5,10 +5,9 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 out=$(mktemp -d build/demo.XXXXXX)
 ./mir2c fixed_geo.rtb --dump > "$out/mir.txt"
+./mir2c translate fixed_geo.rtb --out "$out/generated"
 for ext in h c; do
-    ./mir2c fixed_geo.rtb --symbols core.rtb --symbols alloc.rtb \
-        --header fixed_geo.h "--emit-$ext" > "$out/fixed_geo.$ext"
-    cmp "examples/fixed_geo/generated/fixed_geo.$ext" "$out/fixed_geo.$ext"
+    cmp "examples/fixed_geo/generated/fixed_geo.$ext" "$out/generated/fixed_geo.$ext"
 done
-bash scripts/test-c11.sh "$out"
+bash scripts/test-c11.sh "$out/generated"
 echo "MIR dump and matching C files are in $out"

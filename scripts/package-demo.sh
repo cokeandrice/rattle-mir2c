@@ -21,8 +21,10 @@ mkdir -p build
 stage=$(mktemp -d build/package.XXXXXX)
 name=rattle-mir2c-linux-x86_64
 dir=$stage/$name
-mkdir -p "$dir"/{scripts,upstream}
-cp "$tool" "$dir/mir2c"
+mkdir -p "$dir"/{scripts,upstream,libexec}
+cp "$tool" "$dir/libexec/mir2c"
+cp scripts/mir2c "$dir/mir2c"
+chmod +x "$dir/mir2c"
 cp "$geo.rtb" "$lib/core/core.rtb" "$lib/alloc/alloc.rtb" "$dir/"
 cp LICENSE "$dir/"
 cp scripts/{run-demo,test-c11}.sh "$dir/scripts/"
@@ -37,11 +39,18 @@ git -C "$upstream" ls-files -z -- LICENSE NOTICE rattle |
 cat > "$dir/README.md" <<'EOF'
 # Rattle MIR to C11 demo
 
-On x86-64 Linux with AVX2, Bash and a C compiler, run `bash scripts/run-demo.sh`.
+On x86-64 Linux with AVX2, Bash, Python 3.9+ and a C compiler, run `bash scripts/run-demo.sh`.
 The script dumps fixed_geo.rtb, generates a header and source, checks both
 against the reference output, then builds and runs the tests. To enable GCC
 or Clang sanitizers, use `SANITIZE=1 bash scripts/run-demo.sh`.
 Coding agents can use `skills/rattle-mir2c/SKILL.md` in this bundle.
+
+For another compatible, trusted archive, run
+`./mir2c check my_kernel.rtb --json` and
+`./mir2c translate my_kernel.rtb --out generated` from this directory.
+Choose a new output directory. Pass both `--symbols path/to/core.rtb` and
+`--symbols path/to/alloc.rtb` if replacing the supplied dependencies.
+Creating new archives from source requires a Rattle compiler.
 
 Only process trusted archives.
 The CLI does not verify proofs. The C translation is unproved. See the source
@@ -52,11 +61,11 @@ printf '\nRattle revision %s\n' "$revision" >> "$dir/README.md"
 (
     cd "$dir"
     bash scripts/run-demo.sh
-    sha256sum mir2c ./*.rtb examples/fixed_geo/generated/fixed_geo.{c,h} > SHA256SUMS
+    sha256sum mir2c libexec/mir2c ./*.rtb examples/fixed_geo/generated/fixed_geo.{c,h} > SHA256SUMS
 )
 # Normalize permissions and tar metadata, including the builder's user and group.
 find "$dir" -type f -exec chmod 0644 {} +
-chmod 0755 "$dir/mir2c" "$dir"/scripts/*.sh
+chmod 0755 "$dir/mir2c" "$dir/libexec/mir2c" "$dir"/scripts/*.sh
 tar -C "$stage" --exclude="$name/build" --sort=name --mtime=@0 \
     --numeric-owner --owner=0 --group=0 --mode='u=rwX,go=rX' -cf - "$name" |
     gzip -n > "$stage/$name.tar.gz"

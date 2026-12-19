@@ -27,7 +27,7 @@ cl /nologo /std:c11 /W4 /WX /O2 /Igenerated generated\fixed_geo.c tests\test_c11
 test.exe
 ```
 
-**Regenerate the C without building Rattle.** Download the [Linux demo and SHA256SUMS](https://github.com/cokeandrice/rattle-mir2c/releases) into an empty directory on x86-64 Linux with AVX2, Bash and a C compiler. Run these commands there.
+**Regenerate the C without building Rattle.** Download the [Linux demo and SHA256SUMS](https://github.com/cokeandrice/rattle-mir2c/releases) into an empty directory on x86-64 Linux with AVX2, Bash, Python 3.9+ and a C compiler. Run these commands there.
 
 ```sh
 grep '  rattle-mir2c-linux-x86_64\.tar\.gz$' SHA256SUMS | sha256sum --check - &&
@@ -95,11 +95,23 @@ The script pins upstream revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`, re
 
 ## Use the CLI
 
+From the Linux bundle, translate your own compatible, trusted archive in one command. Use a new output directory. In a built checkout use `./scripts/mir2c` in place of `./mir2c`.
+
+```sh
+./mir2c translate my_kernel.rtb --out generated
+# Optional compatibility check for agents
+./mir2c check my_kernel.rtb --json
+```
+
+The wrapper stages both emissions before publishing `generated/my_kernel.h` and `generated/my_kernel.c`. Choose a different filename stem with `--name`. The default dependencies are the bundle's or checkout's core and alloc. To replace them, supply both `--symbols path/to/core.rtb --symbols path/to/alloc.rtb`. Use matching compiler builds. The check runs both emissions and discards the outputs. It does not compile the C or verify proofs.
+
+For either subcommand, `--json` returns `{"ok":true,"files":[...]}` on success or `{"ok":false,"error":"..."}` on a translation failure. Check the exit code first. CLI usage errors print help on stderr. The original native interface remains available.
+
 ```text
 mir2c <crate.rtb> [--dump | --emit-h | --emit-c] [--symbols <dep.rtb>]... [--header <basename.h>]
 ```
 
-The default `--dump` prints the archive's declarations and structured MIR. Repeat `--symbols` for matching dependencies. Use the same simple header basename for both emit modes. See [the lowering guide](docs/MIR_TO_C11_SPEC.md) for a complete command, archive decoding and supported cases.
+The default `--dump` prints the archive's declarations and structured MIR. Repeat `--symbols` for matching dependencies. Use the same simple header basename for both emit modes. See [the lowering guide](docs/MIR_TO_C11_SPEC.md) for a complete command, archive decoding, supported cases and [linking multiple kernels](docs/MIR_TO_C11_SPEC.md#link-multiple-kernels).
 
 ## Package the C example
 

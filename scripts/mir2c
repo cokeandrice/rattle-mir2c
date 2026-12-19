@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Translate trusted Rattle archives with the checkout or Linux bundle."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+if HERE.name == "scripts" and not (HERE / "libexec").is_dir():
+    BIN = HERE.parent / "bazel-bin/mir2c/mir2c"
+    LIB = HERE.parent / "bazel-bin/external/rattle+/library"
+    DEFAULTS = (LIB / "core/core.rtb", LIB / "alloc/alloc.rtb")
+else:
+    BIN = HERE / "libexec/mir2c"
+    DEFAULTS = (HERE / "core.rtb", HERE / "alloc.rtb")
+
+
+def lower(args, folder):
+    name = args.name if args.name is not None else args.archive.stem
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name):
+        raise ValueError("use --name with a simple ASCII stem such as my_kernel")
+    command = [BIN, args.archive, "--header", name + ".h"]
+    for dependency in args.symbols or DEFAULTS:
+        command.extend(["--symbols", dependency])
+    for ext in ("h", "c"):
+        path = folder / (name + "." + ext)
+        with path.open("xb") as stream:
+            result = subprocess.run(command + ["--emit-" + ext], stdout=stream,
+                                    stderr=subprocess.PIPE, check=False)
+        if result.returncode:
+            diagnostic = result.stderr.decode(errors="replace").strip()
+            raise ValueError(diagnostic or f"emitter exited with {result.returncode}")
+        if not path.stat().st_size:
+            raise ValueError(f"empty emitter output for {ext}")
+    return [name + ".h", name + ".c"]
+
+
+def run(args):
+    if not BIN.is_file():
+        raise ValueError(f"missing {BIN} (build //mir2c:mir2c or use the Linux bundle)")
+    out = getattr(args, "out", None)
+    if out is not None:
+        if os.path.lexists(out):
+            raise ValueError(f"output already exists: {out}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+    # Stage siblings on the destination filesystem. Never expose a half-written
+    # pair, even if the second emitter call fails. Check mode discards both.
+    with tempfile.TemporaryDirectory(prefix=".mir2c-", dir=out.parent if out else None) as tmp:
+        stage = Path(tmp) / "pair"
+        stage.mkdir()
+        files = lower(args, stage)
+        if out is None:
+            return []
+        stage.rename(out)
+        return [str(out / name) for name in files]
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] not in ("translate", "check", "-h", "--help"):
+        # Preserve the native <crate.rtb> --dump / --emit-* interface.
+        try:
+            os.execv(BIN, [BIN, *sys.argv[1:]])
+        except OSError as error:
+            sys.exit(str(error))
+    parser = argparse.ArgumentParser(
+        description="Translate trusted .rtb archives to C11. This does not check proofs.",
+        epilog="Native usage: mir2c <crate.rtb> [--dump | --emit-h | --emit-c] "
+               "[--symbols <dep.rtb>]... [--header <basename.h>]")
+    commands = parser.add_subparsers(required=True)
+    for action in ("translate", "check"):
+        sub = commands.add_parser(action, help="write both files" if action == "translate"
+                                  else "try both emissions without saving output")
+        sub.add_argument("archive", type=Path)
+        sub.add_argument("--name", help="C filename stem (defaults to the archive stem)")
+        sub.add_argument("--symbols", type=Path, action="append", metavar="PATH",
+                         help="replace default core and alloc archives, repeat for each")
+        sub.add_argument("--json", action="store_true", help="print a machine-readable result")
+        if action == "translate":
+            sub.add_argument("--out", type=Path, required=True, help="new output directory")
+    args = parser.parse_args()
+    try:
+        files = run(args)
+    except (OSError, ValueError) as error:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(error)}))
+        else:
+            print(error, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"ok": True, "files": files}))
+    else:
+        print("\n".join(files) if files else "Both C11 emissions succeeded.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

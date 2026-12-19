@@ -60,4 +60,5 @@ if "$bin" "$archives/counts.rtb" --symbols "$out/other.rtb" --emit-h > "$out/out
 fi
 test ! -s "$out/output"
 grep -F "compiler mismatch" "$out/diagnostic"
+bash scripts/test-cli.sh
 echo "MIR regression tests passed"

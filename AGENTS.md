@@ -7,6 +7,7 @@ Run commands at the repository root. Start with the cheapest check that exercise
 | Checked-in geometry C or C boundary | `SANITIZE=1 bash scripts/test-c11.sh` |
 | Rust mirror | `cargo test --offline --manifest-path examples/fixed_geo/Cargo.toml` |
 | Transpiler or AnTT example | `bash scripts/emit-fixed-geo.sh` and `bash scripts/test-mir.sh` |
+| One-command CLI | `bash scripts/test-cli.sh` after building fixtures with `bash scripts/test-mir.sh` |
 | Shell packaging | `shellcheck scripts/*.sh` plus the target build in README.md |
 
 The first two paths need no Rattle compiler. For the last two Linux Rattle scripts, check for `../rattle/rattle/build/rattle` first. If the compiler already exists elsewhere, set the path in `MODULE.bazel` to the directory containing its `MODULE.bazel`. Avoid repeating the multi-hour bootstrap. See [README.md](README.md) for a fresh installation.
