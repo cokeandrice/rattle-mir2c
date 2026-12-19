@@ -2,7 +2,9 @@
 # Run from a Rattle-capable checkout. Never replace checked-in files implicitly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bazel build //mir2c:mir2c //examples/fixed_geo:fixed_geo
+# Override a user bazelrc selecting only "code". Old proof artifacts can still
+# be present in bazel-bin after a code-only build.
+bazel build --output_groups=default //mir2c:mir2c //examples/fixed_geo:fixed_geo
 lib=bazel-bin/external/rattle+/library
 geo=bazel-bin/examples/fixed_geo/fixed_geo
 if [[ ! -s "$geo.theorem" || ! -s "$geo.typing" ]]; then

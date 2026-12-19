@@ -2,7 +2,7 @@
 # These fixtures exercise the translator with real, unproved Rattle archives.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bazel build //mir2c:mir2c //tests/mir:counts //tests/mir:bytes //tests/mir:floats \
+bazel build --output_groups=default //mir2c:mir2c //tests/mir:counts //tests/mir:bytes //tests/mir:floats \
     //tests/mir:wrapping //tests/mir:tagged //tests/mir:collision \
     //tests/mir:size //tests/mir:shifts //tests/mir:layout //tests/mir:float_body //tests/mir:div
 mkdir -p build
