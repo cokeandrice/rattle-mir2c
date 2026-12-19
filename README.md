@@ -7,7 +7,7 @@ Translate a small subset of [Rattle](https://github.com/anthropics/rattle) MIR b
 
 ## Try the example
 
-**Start with the checked-in example.** You only need a 64-bit C toolchain. A Rattle compiler is required to verify new source or create new MIR archives.
+**Start with the checked-in example.** You only need a 64-bit C toolchain. To translate your own Rattle source, use the [prebuilt development kit](#translate-source-offline) or a local Rattle compiler.
 
 ```sh
 git clone https://github.com/cokeandrice/rattle-mir2c.git
@@ -37,6 +37,23 @@ grep '  rattle-mir2c-linux-x86_64\.tar\.gz$' SHA256SUMS | sha256sum --check - &&
 ```
 
 The demo dumps the supplied MIR, regenerates both C files, checks them byte for byte and runs the C tests. Use only trusted archives. To make a bundle yourself, run `bash scripts/package-demo.sh` after the Linux regeneration checks below.
+
+## Translate source offline
+
+The [Linux development kit](https://github.com/cokeandrice/rattle-mir2c/releases) includes the prebuilt Rattle compiler, matching core and std interfaces, MIR translator and example. On x86-64 Linux with AVX2, Python 3.9+ and GNU coreutils, put the development kit archive and release `SHA256SUMS` in a new directory. The following commands need no network access, Bazel or Rust.
+
+```sh
+set -eu
+grep '  rattle-mir2c-dev-linux-x86_64\.tar\.gz$' SHA256SUMS | sha256sum --check -
+tar -xzf rattle-mir2c-dev-linux-x86_64.tar.gz
+cd rattle-mir2c-dev-linux-x86_64
+sha256sum --check --quiet SHA256SUMS
+./mir2c translate bytes.rt --out generated
+```
+
+Try changing `bytes.rt` or pass your own trusted `.rt` root file. The output includes a new MIR archive, C header and source. Use `--name my_kernel` to specify the crate name. This path uses the compiler's `bodies` step with core and std as direct dependencies. It skips AnTT proof checking. Use the full Bazel workflow for other dependencies or to check proofs. The smaller demo bundle accepts existing `.rtb` inputs only.
+
+To package the kit from a built checkout, run `bash scripts/package-demo.sh --dev`. It checks the compiler, interfaces and symbols against [the pinned hashes](scripts/toolchain.sha256) and verifies that compiling the example produces the same MIR as the proved build.
 
 ## For coding agents
 
@@ -85,7 +102,13 @@ cargo test --offline --manifest-path examples/fixed_geo/Cargo.toml
 
 The first script builds the translator and the proved example, checks for proof artifacts, emits into a fresh directory under `build/`, runs the C tests and diffs the results against the checked-in pair. A difference returns nonzero and leaves both versions available for review. The second script compiles deliberately unproved regression fixtures.
 
-**Starting from scratch?** Install Git, GCC, GNU coreutils, Bash 4.4+, rustup with Cargo, and Bazelisk first. Run this once from the repository root on a Linux machine with 32 GiB RAM. Budget several hours for the initial compiler bootstrap.
+**Using the prebuilt compiler with Bazel?** Install Git, GCC, Python 3.9+, GNU coreutils, Bash 4.4+ and Bazelisk as `bazel`. From the repository root, point the setup script at the extracted development kit. It fetches the pinned upstream sources into the sibling `rattle` directory, checks the kit against the repository's hashes and installs the compiler. It refuses to overwrite a different compiler. Run the regeneration commands above afterwards. The first proof build still takes time and disk space.
+
+```sh
+bash scripts/bootstrap-rattle-cloud.sh --workdir "$(dirname "$PWD")" --prebuilt /path/to/rattle-mir2c-dev-linux-x86_64
+```
+
+**Starting from scratch?** Install the same tools plus rustup with Cargo. Run this once from the repository root on a Linux machine with 32 GiB RAM. Budget several hours for the initial compiler bootstrap.
 
 ```sh
 bash scripts/bootstrap-rattle-cloud.sh --workdir "$(dirname "$PWD")"

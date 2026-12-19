@@ -20,7 +20,8 @@ for ext in h c; do
 done
 "$cli" translate "$archives/counts.rtb" --out generated \
     --symbols "$lib/core/core.rtb" --symbols "$lib/alloc/alloc.rtb"
-test -s generated/counts.h && test -s generated/counts.c
+test -s generated/counts.h
+test -s generated/counts.c
 cat > caller.c <<'C'
 #include "custom.h"
 #include "counts.h"
@@ -53,4 +54,33 @@ test ! -e rejected
 test ! -e escape.c
 if "$cli" check "$archives/tagged.rtb" --json > result.json; then exit 1; fi
 python3 -c 'import json; r=json.load(open("result.json")); assert r["ok"] is False and "single-variant" in r["error"]'
+
+# Inject a source-only failure after the header has been written to staging.
+mkdir -p interrupted/libexec
+cp "$cli" interrupted/mir2c
+cat > interrupted/libexec/mir2c <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == --emit-h ]]; then echo header; exit 0; fi
+echo "second emission failed" >&2
+exit 1
+SH
+chmod +x interrupted/libexec/mir2c
+if interrupted/mir2c translate x.rtb --out partial 2> error.txt; then exit 1; fi
+grep -q 'second emission failed' error.txt
+test ! -e partial
+
+if [[ $# == 0 || -x $(dirname "$cli")/libexec/rattle ]]; then
+    inputs=../../tests/mir
+    "$cli" translate "$inputs/bytes.rt" --out compiled
+    cmp "$archives/bytes.rtb" compiled/bytes.rtb
+    "$cli" check "$inputs/counts.rt" --json > result.json
+    python3 -c 'import json; assert json.load(open("result.json"))["ok"] is True'
+    reject translate "$inputs/tagged.rt" --out rejected
+    printf 'invalid source\n' > invalid.rt
+    reject translate invalid.rt --out rejected
+    test ! -e rejected
+else
+    reject translate ../../tests/mir/bytes.rt --out rejected
+    grep -q 'development kit' error.txt
+fi
 echo "One-command translation tests passed"

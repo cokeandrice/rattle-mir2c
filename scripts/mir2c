@@ -16,16 +16,44 @@ if HERE.name == "scripts" and not (HERE / "libexec").is_dir():
     BIN = HERE.parent / "bazel-bin/mir2c/mir2c"
     LIB = HERE.parent / "bazel-bin/external/rattle+/library"
     DEFAULTS = (LIB / "core/core.rtb", LIB / "alloc/alloc.rtb")
+    RATTLE = LIB.parent / "rattle"
+    INTERFACES = [LIB / name / name for name in ("core", "std")]
 else:
     BIN = HERE / "libexec/mir2c"
     DEFAULTS = (HERE / "core.rtb", HERE / "alloc.rtb")
+    RATTLE = HERE / "libexec/rattle"
+    INTERFACES = [HERE / "libexec" / name for name in ("core", "std")]
+
+
+def compile_source(source, name, folder):
+    """Use the same two direct dependencies as our Bazel rattle_library rules."""
+    if not RATTLE.is_file():
+        raise ValueError("source input needs the Linux development kit or a built checkout")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+        raise ValueError("for .rt input use --name with a crate name such as my_kernel")
+    archive = folder / (name + ".rtb")
+    cmd = [RATTLE, "bodies", "--crate-name", name, "--output", archive]
+    for base in INTERFACES:
+        cmd.extend(["--interface", base.with_suffix(".rti"),
+                    "--codegen-interface", base.with_suffix(".rtc")])
+    result = subprocess.run(cmd + [source.absolute()], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, check=False)
+    if result.returncode or not archive.is_file():
+        message = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise ValueError(message or f"Rattle exited with {result.returncode}")
+    return archive
 
 
 def lower(args, folder):
     name = args.name if args.name is not None else args.archive.stem
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name):
         raise ValueError("use --name with a simple ASCII stem such as my_kernel")
-    command = [BIN, args.archive, "--header", name + ".h"]
+    archive = args.archive
+    files = []
+    if archive.suffix == ".rt":
+        archive = compile_source(archive, name, folder)
+        files.append(archive.name)
+    command = [BIN, archive, "--header", name + ".h"]
     for dependency in args.symbols or DEFAULTS:
         command.extend(["--symbols", dependency])
     for ext in ("h", "c"):
@@ -38,7 +66,7 @@ def lower(args, folder):
             raise ValueError(diagnostic or f"emitter exited with {result.returncode}")
         if not path.stat().st_size:
             raise ValueError(f"empty emitter output for {ext}")
-    return [name + ".h", name + ".c"]
+    return files + [name + ".h", name + ".c"]
 
 
 def run(args):
@@ -69,15 +97,16 @@ def main():
         except OSError as error:
             sys.exit(str(error))
     parser = argparse.ArgumentParser(
-        description="Translate trusted .rtb archives to C11. This does not check proofs.",
+        description="Translate trusted .rtb archives or .rt source (development kit) "
+                    "to C11. This does not check proofs.",
         epilog="Native usage: mir2c <crate.rtb> [--dump | --emit-h | --emit-c] "
                "[--symbols <dep.rtb>]... [--header <basename.h>]")
     commands = parser.add_subparsers(required=True)
     for action in ("translate", "check"):
-        sub = commands.add_parser(action, help="write both files" if action == "translate"
+        sub = commands.add_parser(action, help="write generated files" if action == "translate"
                                   else "try both emissions without saving output")
         sub.add_argument("archive", type=Path)
-        sub.add_argument("--name", help="C filename stem (defaults to the archive stem)")
+        sub.add_argument("--name", help="output stem and, for .rt, crate name (default: input stem)")
         sub.add_argument("--symbols", type=Path, action="append", metavar="PATH",
                          help="replace default core and alloc archives, repeat for each")
         sub.add_argument("--json", action="store_true", help="print a machine-readable result")

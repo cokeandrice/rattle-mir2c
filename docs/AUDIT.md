@@ -30,4 +30,8 @@ This project has one proof-backed example and an experimental C emitter. The [Ra
 - **Combining kernels.** Generate all kernels with the same emitter. Choose distinct header basenames and disjoint C identifiers after sanitization. The emitter cannot detect public name collisions between independent archives. Scalar vector cleanup is now header-only and requires the caller and library to use the same allocator. Struct vector cleanup remains exported.
 - **Coverage.** Operations using compiler builtins require a compatible compiler. The sample's proof leaves geometric optimality and tie breaking to tests. No runtime test on a phone or embedded target is implied by a cross-build.
 
+## Prebuilt development kit
+
+The kit pins the compiler and standard library inputs in [toolchain.sha256](../scripts/toolchain.sha256). The compiler from Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56` matched both final bootstrap stages byte for byte. The offline compiler produced the same `.rtb` bytes as Bazel for `fixed_geo`, `counts` and `bytes`. The two test fixtures are deliberately unproved. Matching hashes are a reproducibility check. They give no proof of compiler correctness or translation correctness. Only run trusted tools and source files.
+
 For a new operation, compare a minimal archive dump with upstream MIR definitions. Add a fixture for each accepted width and mode, an unsupported case that leaves stdout empty, and a C test against an independent reference. Run [the source and regeneration checks](../AGENTS.md) before widening the documented subset.

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # One-time Linux bootstrap. Reuse the finished compiler on subsequent runs.
 set -euo pipefail
+project=$(cd "$(dirname "$0")/.." && pwd)
+prebuilt=
 
 revision=3237c1496bb7566637d2bacf51c67d8c984d4e56
 workdir="${HOME}/rattle-lab"
 poweroff=0
 while (( $# )); do
     case $1 in
+        --prebuilt) prebuilt=$(realpath "${2:?missing development kit directory}"); shift 2 ;;
         --workdir) workdir=${2:?missing directory}; shift 2 ;;
         --poweroff) poweroff=1; shift ;;
-        *) echo "Usage: $0 [--workdir DIR] [--poweroff]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--workdir DIR] [--prebuilt KIT_DIR] [--poweroff]" >&2; exit 2 ;;
     esac
 done
 mkdir -p "$workdir"
@@ -47,7 +50,20 @@ fi
 
 cd rattle/rattle
 bazel --version
-if [[ -x build/rattle ]]; then
+if [[ -n $prebuilt ]]; then
+    (cd "$prebuilt" && sha256sum --check "$project/scripts/toolchain.sha256")
+    if [[ -e build/rattle || -L build/rattle ]]; then
+        if [[ ! -x build/rattle ]] || ! cmp -s "$prebuilt/libexec/rattle" build/rattle; then
+            echo "Existing compiler differs from the pinned prebuilt. Use a fresh --workdir." >&2
+            exit 1
+        fi
+        echo "Reusing matching compiler $PWD/build/rattle"
+    else
+        mkdir -p build
+        install -m 755 "$prebuilt/libexec/rattle" build/rattle
+        echo "Installed the pinned compiler from the development kit"
+    fi
+elif [[ -x build/rattle ]]; then
     echo "Reusing existing compiler $PWD/build/rattle"
 else
     for tool in rustup cargo; do
