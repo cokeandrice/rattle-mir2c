@@ -1,7 +1,7 @@
 # rattle-mir2c
 
 [![CI](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cokeandrice/rattle-mir2c/actions/workflows/ci.yml)
-[Preview downloads](https://github.com/cokeandrice/rattle-mir2c/releases) · [Agent skill](skills/rattle-mir2c/SKILL.md) · [MIR to C11 guide](docs/MIR_TO_C11_SPEC.md)
+[Preview downloads](https://github.com/cokeandrice/rattle-mir2c/releases/tag/v0.2.0-preview.1) · [Offline development kit](#translate-source-offline) · [Agent skill](skills/rattle-mir2c/SKILL.md) · [MIR to C11 guide](docs/MIR_TO_C11_SPEC.md)
 
 Translate a small subset of [Rattle](https://github.com/anthropics/rattle) MIR body archives (`.rtb`) into C11. This independent experiment includes a fixed-point geometry kernel, its AnTT contracts and proofs, the generated C, and mobile build scripts.
 
@@ -153,7 +153,7 @@ src=examples/fixed_geo/generated
 bash scripts/build-ios-xcframework.sh fixed_geo "$src/fixed_geo.c" "$src" build/ios examples/fixed_geo/fixed_geo_checked.h
 ```
 
-The [CI workflow](.github/workflows/ci.yml) exercises the checked-in C, Rust mirror and packaging scripts. Xcode links a Swift caller against the device and both simulator architectures. Mobile execution and the Linux Rattle checks are separate from CI.
+The [CI workflow](.github/workflows/ci.yml) runs the translator regression suite on pushes and pull requests. It verifies the pinned development kit, uses its Rattle compiler and builds the translator from the checked-out source. Select the proof option in a manual workflow run to also check the default geometry proof target. The other jobs test the checked-in C, Rust mirror and packaging scripts. Xcode links a Swift caller against the device and both simulator architectures. CI does not execute mobile binaries.
 
 ## License
 

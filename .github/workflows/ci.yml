@@ -4,11 +4,40 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      proof:
+        description: Also check the default geometry proof target
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  translator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify and install the pinned Rattle compiler
+        run: |
+          kit=rattle-mir2c-dev-linux-x86_64
+          archive="$RUNNER_TEMP/$kit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/cokeandrice/rattle-mir2c/releases/download/v0.2.0-preview.1/$kit.tar.gz"
+          echo "2cb9b830d9a9f922d0c1c83432a05629c0f02395f16dc8c79dd6b72e57905bb8  $archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          bash scripts/bootstrap-rattle-cloud.sh --workdir "$(dirname "$PWD")" --prebuilt "$RUNNER_TEMP/$kit"
+      - name: Build this revision of mir2c and run real archive regressions
+        run: |
+          args=()
+          if [[ "$PROOF" == true ]]; then args+=(--proof); fi
+          bash scripts/test-translator.sh "${args[@]}"
+        env:
+          PROOF: ${{ inputs.proof || false }}
+
   c11:
     runs-on: ubuntu-latest
     strategy:

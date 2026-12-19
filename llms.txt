@@ -7,7 +7,7 @@
 - [Agent skill](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/skills/rattle-mir2c/SKILL.md) — Work with the CLI, the example and the platform build scripts.
 - [Repository instructions](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/AGENTS.md) — Choose checks by change. Run bash scripts/test-c11.sh from the checkout for a first test with a 64-bit C compiler.
 - [README](https://raw.githubusercontent.com/cokeandrice/rattle-mir2c/main/README.md) — Clone, call the C API, regenerate on Linux or package for Android and iOS.
-- [Releases](https://github.com/cokeandrice/rattle-mir2c/releases) — The x86-64 Linux demo with AVX2 can regenerate C from bundled archives without bootstrapping Rattle.
+- [Linux development kit and smaller demo](https://github.com/cokeandrice/rattle-mir2c/releases/tag/v0.2.0-preview.1) — With AVX2 and Python 3.9+, run `./mir2c translate my_kernel.rt --out generated` offline in the development kit. Both bundles can translate trusted .rtb files. Use `./mir2c check my_kernel.rtb --json` to test emission without saving files. Neither command checks proofs.
 
 ## Translation and verification
 

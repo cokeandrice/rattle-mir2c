@@ -36,4 +36,6 @@ The kit pins the compiler and standard library inputs in [toolchain.sha256](../s
 
 The [regression script](../scripts/test-translator.sh) rebuilds the translator and checks source translation, rejection behavior, generated file equality, C sanitizer tests and the exported geometry vector release symbol. Only the `--proof` path also requests the AnTT target. The build explicitly selects the default output group so a code-only Bazel configuration cannot leave old proof artifacts standing in for current checks.
 
+The hosted translator job pins the release archive by SHA-256 before extracting it and checks the individual toolchain files against this checkout. The kit supplies the compiler. The job builds its own translator with Bazel and regenerates C from the checked-out source. Push and pull request runs omit the proof step. The workflow dispatch form can request it explicitly.
+
 For a new operation, compare a minimal archive dump with upstream MIR definitions. Add a fixture for each accepted width and mode, an unsupported case that leaves stdout empty, and a C test against an independent reference. Run [the source and regeneration checks](../AGENTS.md) before widening the documented subset.
