@@ -12,6 +12,8 @@ Run commands at the repository root. Start with the cheapest check that exercise
 
 The first two paths need no Rattle compiler. For the last two Linux Rattle scripts, check for `../rattle/rattle/build/rattle` first. If the compiler already exists elsewhere, set the path in `MODULE.bazel` to the directory containing its `MODULE.bazel`. Avoid repeating the multi-hour bootstrap. See [README.md](README.md) for a fresh installation.
 
+For the combined Linux regression suite, run `bash scripts/test-translator.sh`. Add `--proof` for the full geometry proof and comparison against that build. Trusted `.rt` files that only need core and std can be translated directly with the prebuilt development kit using `./mir2c translate my_kernel.rt --out generated`. The kit's direct source translation does not check proofs.
+
 ## Investigating an archive
 
 - Use `bazel-bin/mir2c/mir2c bazel-bin/examples/fixed_geo/fixed_geo.rtb --dump`. Keep dumps and trial emissions under `build/`.

@@ -102,6 +102,8 @@ cargo test --offline --manifest-path examples/fixed_geo/Cargo.toml
 
 The first script builds the translator and the proved example, checks for proof artifacts, emits into a fresh directory under `build/`, runs the C tests and diffs the results against the checked-in pair. A difference returns nonzero and leaves both versions available for review. The second script compiles deliberately unproved regression fixtures.
 
+For a single regression command, run `bash scripts/test-translator.sh`. This rebuilds the emitter, runs real MIR fixtures, creates fresh geometry C from source, compares it with the checked-in pair, runs sanitizers and checks that the struct vector release function remains exported. It needs Python 3.9+, GNU binutils and a C compiler with ASan and UBSan. Add `--proof` to also run the default Bazel proof build and compare the resulting geometry archive with the direct compiler output.
+
 **Using the prebuilt compiler with Bazel?** Install Git, GCC, Python 3.9+, GNU coreutils, Bash 4.4+ and Bazelisk as `bazel`. From the repository root, point the setup script at the extracted development kit. It fetches the pinned upstream sources into the sibling `rattle` directory, checks the kit against the repository's hashes and installs the compiler. It refuses to overwrite a different compiler. Run the regeneration commands above afterwards. The first proof build still takes time and disk space.
 
 ```sh
