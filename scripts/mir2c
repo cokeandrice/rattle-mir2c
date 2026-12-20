@@ -54,6 +54,8 @@ def lower(args, folder):
         archive = compile_source(archive, name, folder)
         files.append(archive.name)
     command = [BIN, archive, "--header", name + ".h"]
+    if getattr(args, "freestanding", False):
+        command.append("--freestanding")
     for dependency in args.symbols or DEFAULTS:
         command.extend(["--symbols", dependency])
     for ext in ("h", "c"):
@@ -110,6 +112,8 @@ def main():
         sub.add_argument("--symbols", type=Path, action="append", metavar="PATH",
                          help="replace default core and alloc archives, repeat for each")
         sub.add_argument("--json", action="store_true", help="print a machine-readable result")
+        sub.add_argument("--freestanding", action="store_true",
+                         help="emit portable 32/64-bit headers without stdlib.h (rejects Vec)")
         if action == "translate":
             sub.add_argument("--out", type=Path, required=True, help="new output directory")
     args = parser.parse_args()

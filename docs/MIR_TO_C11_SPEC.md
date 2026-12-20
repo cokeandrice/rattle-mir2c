@@ -55,7 +55,8 @@ Terms refer to earlier entries. Allocator witnesses occupy indices but cannot st
 
 - Parameters precede variables in the numbered locals. `WithStorage` creates a stack slot. `Assign`, `Load`, `Store` and `AddressOf` use typed C expressions. Unaligned projections fail.
 - `Cond` and unsigned `Switch` become branches. `Block` and `Loop` push a scope, and `Exit(depth)` selects the block end or loop top by depth. Unsupported statements and calls to unprovided functions fail.
-- Strict integer arithmetic assumes the original preconditions, including the absence of overflow. Non-strict arithmetic modes, shifts, negation and absolute value are rejected. Bit counts convert through the operand's unsigned width, account for narrow leading zeros and handle zero explicitly.
+- Strict integer arithmetic assumes the original preconditions, including the absence of overflow. Signed unary negation lowers to `0 - (operand)`. Non-strict arithmetic modes, shifts, and absolute value are rejected. Bit counts convert through the operand's unsigned width, account for narrow leading zeros and handle zero explicitly.
+- Passing `--freestanding` emits a `SIZE_MAX` guard accepting both 32-bit (`wasm32`) and 64-bit targets, omits `<stdlib.h>`, and rejects heap-allocated `Vec` operations.
 - Some operations, including bit counts, byte swaps, traps and unreachable code, emit GCC/Clang builtins. The geometry example avoids them. See [the audit](AUDIT.md) before assuming another kernel is portable.
 - Explicit layout queries (`SizeOf` and `AlignOf`) are rejected. For a load from a pointer slot the C caller must supply a live slot of type `void *`, not a pointer to an unrelated object.
 - The emitter includes private new and push helpers only where called. Helpers check capacity doubling and byte count before `realloc`. Allocation failure aborts. The generated free function resets the owner. Copies of a live vector share the same allocation and must never be independently freed.

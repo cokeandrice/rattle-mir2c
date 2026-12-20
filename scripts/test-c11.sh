@@ -13,3 +13,6 @@ fi
 ./build/test_fixed_geo
 "${CC:-cc}" "${flags[@]}" -I "$src" "$example/tests/test_vec_limits.c" -o build/test_vec_limits
 ./build/test_vec_limits
+tk=examples/track_kalman
+"${CC:-cc}" "${flags[@]}" -I "$tk/generated" "$tk/generated/track_core.c" "$tk/tests/test_track_c11.c" -o build/test_track_c11
+./build/test_track_c11

@@ -1,0 +1,446 @@
+#![targets("x86_64-linux")]
+
+//! Formally verified fixed-point GPS Kalman & polyline snap kernel in Rattle.
+//!
+//! Coordinates are represented as fixed-point microdegrees (`i64`):
+//!   lat_micro = round(lat * 1_000_000) in [-90_000_000, 90_000_000]
+//!   lng_micro = round(lng * 1_000_000) in [-180_000_000, 180_000_000]
+//!
+//! Using exact bounded integers avoids IEEE 754 NaN hazards entirely and lets
+//! AnTT's `omega` / `grind` tactics verify bounds and overflow freedom directly.
+
+ghost { from native.List use get_elem? as item_at };
+
+#[derive(Copy, Clone, Drop)]
+pub struct MicroPoint {
+    pub lat: i64,
+    pub lng: i64,
+}
+
+/// Verified suffix trimmer:
+/// Drops already-passed waypoints (`skip`) without ever panicking or
+/// inventing coordinates, preserving the exact ordered tail.
+#[total]
+pub fn slice_remaining_waypoints(waypoints: &[MicroPoint], skip: usize) -> Vec<MicroPoint>
+    ensures { length result ≤ length waypoints.now }
+    ensures { result ≡ drop skip waypoints.now }
+{
+    let mut out = Vec::new();
+    let len = waypoints.len();
+    let mut i = if skip < len { skip } else { len };
+    while i < len {
+        out.push(waypoints[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Exact overflow-free squared microdegree distance (local planar metric).
+/// Max delta: dlat <= 180_000_000, dlng <= 360_000_000
+/// Max sum of squares: 1.8e8^2 + 3.6e8^2 = 1.62e17 < u64::MAX (1.84e19).
+#[total]
+pub fn dist_sq_micro(a: MicroPoint, b: MicroPoint) -> u64
+    requires { specs.ValidPoint a × specs.ValidPoint b }
+{
+    let dlat = abs_diff_bounded(a.lat, b.lat);
+    let dlng = abs_diff_bounded(a.lng, b.lng);
+    dlat * dlat + dlng * dlng
+}
+
+#[total]
+fn abs_diff_bounded(a: i64, b: i64) -> u64
+    requires { specs.ValidCoord a × specs.ValidCoord b }
+    ensures { result ≤ 360000000 }
+{
+    if a >= b {
+        (a - b) as u64
+    } else {
+        (b - a) as u64
+    }
+}
+
+/// Verified nearest-waypoint index finder along a polyline track.
+/// Proves the returned index is always strictly in bounds (`result < length track.now`),
+/// eliminating runtime panic paths during real-time tracking.
+#[total]
+pub fn nearest_point_index(pos: MicroPoint, track: &[MicroPoint]) -> usize
+    requires non_empty { 0 < length track.now }
+    requires valid_pos { specs.ValidPoint pos }
+    requires valid_track { specs.AllValidPoints track.now }
+    ensures in_bounds { result < length track.now }
+{
+    let mut best_idx: usize = 0;
+    let mut best_d: u64 = dist_sq_micro(pos, track[0]);
+    let mut i: usize = 1;
+    while i < track.len() {
+        let d = dist_sq_micro(pos, track[i]);
+        if d < best_d {
+            best_d = d;
+            best_idx = i;
+        }
+        i += 1;
+    }
+    best_idx
+}
+
+/// Verified off-track watchdog: returns `true` when the nearest track
+/// vertex exceeds `threshold_sq_micro` (e.g. ~65m threshold squared in microdegrees).
+#[total]
+pub fn is_off_track(
+    pos: MicroPoint,
+    track: &[MicroPoint],
+    threshold_sq_micro: u64,
+) -> bool
+    requires non_empty { 0 < length track.now }
+    requires valid_pos { specs.ValidPoint pos }
+    requires valid_track { specs.AllValidPoints track.now }
+{
+    let idx = nearest_point_index(pos, track);
+    dist_sq_micro(pos, track[idx]) > threshold_sq_micro
+}
+
+// =========================================================================
+// #3: Fixed-Point Kalman Filter + Hysteresis Snap-to-Track + Heading Lock
+// Flat scalar-only structs, strict integer math (rattle-mir2c C11 compatible).
+// =========================================================================
+
+#[derive(Copy, Clone, Drop)]
+pub struct FilterState {
+    pub lat: i64,
+    pub lng: i64,
+    pub v_lat: i64,
+    pub v_lng: i64,
+    pub heading_cdeg: i64,
+    pub snapped: bool,
+    pub snapped_idx: usize,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct SegmentProjection {
+    pub lat: i64,
+    pub lng: i64,
+    pub dist_sq: u64,
+    pub seg_idx: usize,
+}
+
+#[total]
+pub fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
+    requires ordered { lo ≤ℤ hi }
+    ensures bounded { (lo ≤ℤ result) × (result ≤ℤ hi) }
+{
+    if val < lo {
+        lo
+    } else if val > hi {
+        hi
+    } else {
+        val
+    }
+}
+
+#[total]
+pub fn wrap_heading_cdeg(raw: i64) -> i64
+    requires valid_raw { specs.ValidRawHeading raw }
+    ensures valid_heading { specs.ValidHeading result }
+{
+    let mut h = raw;
+    if h < 0 {
+        h = h + 36000;
+    }
+    if h < 0 {
+        h = h + 36000;
+    }
+    if h >= 36000 {
+        h = h - 36000;
+    }
+    if h >= 36000 {
+        h = h - 36000;
+    }
+    if h >= 36000 {
+        h = h - 36000;
+    }
+    h
+}
+
+#[total]
+pub fn smooth_heading_cdeg(prev_cdeg: i64, target_cdeg: i64, gain_milli: i64) -> i64
+    requires valid_prev { specs.ValidHeading prev_cdeg }
+    requires valid_target { specs.ValidHeading target_cdeg }
+    requires valid_gain { specs.ValidGainMilli gain_milli }
+    ensures valid_out { specs.ValidHeading result }
+{
+    let mut delta = target_cdeg - prev_cdeg;
+    if delta > 18000 {
+        delta = delta - 36000;
+    } else if delta < -18000 {
+        delta = delta + 36000;
+    }
+    let step = (delta * gain_milli) / 1000;
+    wrap_heading_cdeg(prev_cdeg + step)
+}
+
+#[total]
+fn heading_close_cdeg(a: i64, b: i64, tol: i64) -> bool
+    requires valid_a { specs.ValidHeading a }
+    requires valid_b { specs.ValidHeading b }
+    requires valid_tol { (pos 0 ≤ℤ tol) × (tol ≤ℤ pos 18000) }
+{
+    let mut d = a - b;
+    if d < 0 {
+        d = 0 - d;
+    }
+    if d > 18000 {
+        d = 36000 - d;
+    }
+    d <= tol
+}
+
+#[total]
+pub fn kalman_step(
+    state: FilterState,
+    raw_lat: i64,
+    raw_lng: i64,
+    dt_ms: i64,
+    alpha_milli: i64,
+    beta_milli: i64,
+) -> FilterState
+    requires valid_state { specs.ValidFilterState state }
+    requires valid_lat { specs.ValidLat raw_lat }
+    requires valid_lng { specs.ValidLng raw_lng }
+    requires valid_dt { specs.ValidDtMs dt_ms }
+    requires valid_alpha { specs.ValidGainMilli alpha_milli }
+    requires valid_beta { specs.ValidBetaMilli beta_milli }
+    ensures valid_out { specs.ValidFilterState result }
+{
+    let pred_lat = clamp_i64(state.lat + (state.v_lat * dt_ms) / 1000, -90000000, 90000000);
+    let pred_lng = clamp_i64(state.lng + (state.v_lng * dt_ms) / 1000, -180000000, 180000000);
+
+    let res_lat = raw_lat - pred_lat;
+    let res_lng = raw_lng - pred_lng;
+
+    let next_lat = clamp_i64(pred_lat + (res_lat * alpha_milli) / 1000, -90000000, 90000000);
+    let next_lng = clamp_i64(pred_lng + (res_lng * alpha_milli) / 1000, -180000000, 180000000);
+
+    // Constant-divisor dt buckets keep division linear and trivially overflow-free in AnTT
+    let dv_lat = if dt_ms >= 2000 {
+        clamp_i64((res_lat * beta_milli) / 2000, -10000, 10000)
+    } else if dt_ms >= 1000 {
+        clamp_i64((res_lat * beta_milli) / 1000, -10000, 10000)
+    } else if dt_ms >= 500 {
+        clamp_i64((res_lat * beta_milli) / 500, -10000, 10000)
+    } else if dt_ms >= 250 {
+        clamp_i64((res_lat * beta_milli) / 250, -10000, 10000)
+    } else {
+        clamp_i64((res_lat * beta_milli) / 100, -10000, 10000)
+    };
+    let dv_lng = if dt_ms >= 2000 {
+        clamp_i64((res_lng * beta_milli) / 2000, -10000, 10000)
+    } else if dt_ms >= 1000 {
+        clamp_i64((res_lng * beta_milli) / 1000, -10000, 10000)
+    } else if dt_ms >= 500 {
+        clamp_i64((res_lng * beta_milli) / 500, -10000, 10000)
+    } else if dt_ms >= 250 {
+        clamp_i64((res_lng * beta_milli) / 250, -10000, 10000)
+    } else {
+        clamp_i64((res_lng * beta_milli) / 100, -10000, 10000)
+    };
+
+    let next_v_lat = clamp_i64(state.v_lat + dv_lat, -10000, 10000);
+    let next_v_lng = clamp_i64(state.v_lng + dv_lng, -10000, 10000);
+
+    FilterState {
+        lat: next_lat,
+        lng: next_lng,
+        v_lat: next_v_lat,
+        v_lng: next_v_lng,
+        heading_cdeg: state.heading_cdeg,
+        snapped: state.snapped,
+        snapped_idx: state.snapped_idx,
+    }
+}
+
+#[total]
+pub fn project_on_segment_micro(
+    pos: MicroPoint,
+    a: MicroPoint,
+    b: MicroPoint,
+    seg_idx: usize,
+) -> SegmentProjection
+    requires valid_pos { specs.ValidPoint pos }
+    requires valid_a { specs.ValidPoint a }
+    requires valid_b { specs.ValidPoint b }
+    ensures valid_proj { specs.ValidSegmentProjection result }
+    ensures same_idx { result.seg_idx ≡ seg_idx }
+{
+    let ab_lat = b.lat - a.lat;
+    let ab_lng = b.lng - a.lng;
+    let ap_lat = pos.lat - a.lat;
+    let ap_lng = pos.lng - a.lng;
+
+    // Unsigned absolute deltas reuse abs_diff_bounded (<= 360_000_000) so AnTT proves overflow freedom directly
+    let ab_lat_u = abs_diff_bounded(b.lat, a.lat);
+    let ab_lng_u = abs_diff_bounded(b.lng, a.lng);
+    let ap_lat_u = abs_diff_bounded(pos.lat, a.lat);
+    let ap_lng_u = abs_diff_bounded(pos.lng, a.lng);
+
+    let len_sq_u = ab_lat_u * ab_lat_u + ab_lng_u * ab_lng_u;
+    let lat_prod_u = ap_lat_u * ab_lat_u;
+    let lng_prod_u = ap_lng_u * ab_lng_u;
+
+    let lat_same_sign = (ap_lat >= 0 && ab_lat >= 0) || (ap_lat < 0 && ab_lat < 0);
+    let lng_same_sign = (ap_lng >= 0 && ab_lng >= 0) || (ap_lng < 0 && ab_lng < 0);
+
+    let mut dot_pos_u: u64 = 0;
+    let mut dot_neg_u: u64 = 0;
+    if lat_same_sign {
+        dot_pos_u = dot_pos_u + lat_prod_u;
+    } else {
+        dot_neg_u = dot_neg_u + lat_prod_u;
+    }
+    if lng_same_sign {
+        dot_pos_u = dot_pos_u + lng_prod_u;
+    } else {
+        dot_neg_u = dot_neg_u + lng_prod_u;
+    }
+
+    let t_milli_u: u64 = if len_sq_u == 0 || dot_pos_u <= dot_neg_u {
+        0
+    } else {
+        let dot_u = dot_pos_u - dot_neg_u;
+        if dot_u >= len_sq_u {
+            1000
+        } else if len_sq_u > 1000000000000 {
+            let denom_u = len_sq_u / 1000;
+            if denom_u == 0 {
+                0
+            } else {
+                let raw_t = ((dot_u / 1000) * 1000) / denom_u;
+                if raw_t > 1000 { 1000 } else { raw_t }
+            }
+        } else {
+            let raw_t = (dot_u * 1000) / len_sq_u;
+            if raw_t > 1000 { 1000 } else { raw_t }
+        }
+    };
+    let t_milli: i64 = if t_milli_u > 1000 {
+        1000
+    } else {
+        t_milli_u as i64
+    };
+
+    let d_lat = clamp_i64((ab_lat * t_milli) / 1000, -180000000, 180000000);
+    let d_lng = clamp_i64((ab_lng * t_milli) / 1000, -360000000, 360000000);
+    let proj_lat = clamp_i64(a.lat + d_lat, -90000000, 90000000);
+    let proj_lng = clamp_i64(a.lng + d_lng, -180000000, 180000000);
+    let proj_pt = MicroPoint {
+        lat: proj_lat,
+        lng: proj_lng,
+    };
+
+    SegmentProjection {
+        lat: proj_lat,
+        lng: proj_lng,
+        dist_sq: dist_sq_micro(pos, proj_pt),
+        seg_idx,
+    }
+}
+
+#[total]
+pub fn project_on_track_micro(pos: MicroPoint, track: &[MicroPoint]) -> SegmentProjection
+    requires non_empty { 0 < length track.now }
+    requires valid_pos { specs.ValidPoint pos }
+    requires valid_track { specs.AllValidPoints track.now }
+    ensures valid_proj { specs.ValidSegmentProjection result }
+    ensures in_bounds { result.seg_idx < length track.now }
+{
+    let len = track.len();
+    if len == 1 {
+        let p0 = track[0];
+        return SegmentProjection {
+            lat: p0.lat,
+            lng: p0.lng,
+            dist_sq: dist_sq_micro(pos, p0),
+            seg_idx: 0,
+        };
+    }
+
+    let last = len - 1;
+    let mut best = project_on_segment_micro(pos, track[0], track[1], 0);
+    let mut i: usize = 1;
+    while i < last {
+        let cand = project_on_segment_micro(pos, track[i], track[i + 1], i);
+        if cand.dist_sq < best.dist_sq {
+            best = cand;
+        }
+        i += 1;
+    }
+    best
+}
+
+#[total]
+pub fn track_step(
+    prev: FilterState,
+    raw_lat: i64,
+    raw_lng: i64,
+    raw_heading_cdeg: i64,
+    speed_cmps: i64,
+    dt_ms: i64,
+    alpha_milli: i64,
+    beta_milli: i64,
+    track: &[MicroPoint],
+    snap_in_sq: u64,
+    snap_out_sq: u64,
+    min_heading_cmps: i64,
+    seg_heading_cdeg: i64,
+) -> FilterState
+    requires valid_prev { specs.ValidFilterState prev }
+    requires valid_lat { specs.ValidLat raw_lat }
+    requires valid_lng { specs.ValidLng raw_lng }
+    requires valid_dt { specs.ValidDtMs dt_ms }
+    requires valid_alpha { specs.ValidGainMilli alpha_milli }
+    requires valid_beta { specs.ValidBetaMilli beta_milli }
+    requires non_empty { 0 < length track.now }
+    requires valid_track { specs.AllValidPoints track.now }
+    ensures valid_out { specs.ValidFilterState result }
+    ensures in_bounds { result.snapped_idx < length track.now }
+{
+    let kf = kalman_step(prev, raw_lat, raw_lng, dt_ms, alpha_milli, beta_milli);
+    let kf_pt = MicroPoint {
+        lat: kf.lat,
+        lng: kf.lng,
+    };
+    let proj = project_on_track_micro(kf_pt, track);
+
+    let next_snapped = if prev.snapped {
+        proj.dist_sq <= snap_out_sq
+    } else {
+        proj.dist_sq <= snap_in_sq
+    };
+
+    let out_lat = if next_snapped { proj.lat } else { kf.lat };
+    let out_lng = if next_snapped { proj.lng } else { kf.lng };
+
+    let next_heading = if speed_cmps < min_heading_cmps {
+        prev.heading_cdeg
+    } else if next_snapped && seg_heading_cdeg >= 0 && seg_heading_cdeg < 36000 && speed_cmps < 450 {
+        let raw_valid = raw_heading_cdeg >= 0 && raw_heading_cdeg < 36000;
+        if !raw_valid || heading_close_cdeg(seg_heading_cdeg, raw_heading_cdeg, 6000) {
+            smooth_heading_cdeg(prev.heading_cdeg, seg_heading_cdeg, 320)
+        } else {
+            smooth_heading_cdeg(prev.heading_cdeg, raw_heading_cdeg, 280)
+        }
+    } else if raw_heading_cdeg >= 0 && raw_heading_cdeg < 36000 {
+        smooth_heading_cdeg(prev.heading_cdeg, raw_heading_cdeg, 280)
+    } else {
+        prev.heading_cdeg
+    };
+
+    FilterState {
+        lat: out_lat,
+        lng: out_lng,
+        v_lat: kf.v_lat,
+        v_lng: kf.v_lng,
+        heading_cdeg: next_heading,
+        snapped: next_snapped,
+        snapped_idx: proj.seg_idx,
+    }
+}

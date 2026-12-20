@@ -72,7 +72,10 @@ jobs:
           cl /nologo /std:c11 /W4 /WX /O2 /Igenerated generated\fixed_geo.c tests\test_c11.c /Fe:test.exe || exit /b 1
           test.exe || exit /b 1
           cl /nologo /std:c11 /W4 /WX /O2 /Igenerated tests\test_vec_limits.c /Fe:limits.exe || exit /b 1
-          limits.exe
+          limits.exe || exit /b 1
+          cd ..\track_kalman
+          cl /nologo /std:c11 /W4 /WX /O2 /Igenerated generated\track_core.c tests\test_track_c11.c /Fe:track_test.exe || exit /b 1
+          track_test.exe
       - name: Cross-compile both Android ABIs and check ELF alignment
         shell: pwsh
         run: |
