@@ -17,6 +17,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
         "float_body",
         "floats",
         "layout",
+        "neg",
         "shifts",
         "size",
         "tagged",

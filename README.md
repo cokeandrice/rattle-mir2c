@@ -17,7 +17,7 @@ bash scripts/test-c11.sh
 SANITIZE=1 CC=gcc bash scripts/test-c11.sh
 ```
 
-The driver prints `fixed_geo C11 tests passed`. It checks coordinate extremes, first-index tie breaking, inclusive radius thresholds, invalid input handling in the wrappers, and vector growth and cleanup.
+The driver prints `fixed_geo C11 tests passed` and runs the [track_kalman](examples/track_kalman) fixed-point GPS Kalman, orthogonal segment projection, hysteresis snap, and low-speed heading-lock tests. It checks coordinate extremes, first-index tie breaking, inclusive radius thresholds, invalid input handling in the wrappers, and vector growth and cleanup.
 
 On Windows, run in an x64 Visual Studio Developer Command Prompt.
 
@@ -133,8 +133,10 @@ The wrapper stages both emissions before publishing `generated/my_kernel.h` and 
 For either subcommand, `--json` returns `{"ok":true,"files":[...]}` on success or `{"ok":false,"error":"..."}` on a translation failure. Check the exit code first. CLI usage errors print help on stderr. The original native interface remains available.
 
 ```text
-mir2c <crate.rtb> [--dump | --emit-h | --emit-c] [--symbols <dep.rtb>]... [--header <basename.h>]
+mir2c <crate.rtb> [--dump | --emit-h | --emit-c] [--freestanding] [--symbols <dep.rtb>]... [--header <basename.h>]
 ```
+
+Pass `--freestanding` to emit portable 32/64-bit headers without `<stdlib.h>` for `wasm32` or embedded targets (rejects heap-allocated `Vec`). See [scripts/build-wasm32.sh](scripts/build-wasm32.sh) and [scripts/build-wasm32.ps1](scripts/build-wasm32.ps1) for compiling kernels directly to WebAssembly.
 
 The default `--dump` prints the archive's declarations and structured MIR. Repeat `--symbols` for matching dependencies. Use the same simple header basename for both emit modes. See [the lowering guide](docs/MIR_TO_C11_SPEC.md) for a complete command, archive decoding, supported cases and [linking multiple kernels](docs/MIR_TO_C11_SPEC.md#link-multiple-kernels).
 

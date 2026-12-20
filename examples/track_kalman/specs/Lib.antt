@@ -1,0 +1,68 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.track_core.types use FilterState, MicroPoint, SegmentProjection
+from native.List use get_elem?
+
+-- Valid coordinate bound in microdegrees: [-180_000_000, +180_000_000]
+abbrev pub ValidCoord : ℤ → Type 0
+ValidCoord c = (pos 0 -ℤ pos 180000000 ≤ℤ c) × (c ≤ℤ pos 180000000)
+
+-- Valid geographic MicroPoint: lat in [-90e6, +90e6], lng in [-180e6, +180e6]
+abbrev pub ValidPoint : MicroPoint → Type 0
+ValidPoint p =
+    (pos 0 -ℤ pos 90000000 ≤ℤ p.lat)
+  × (p.lat ≤ℤ pos 90000000)
+  × (pos 0 -ℤ pos 180000000 ≤ℤ p.lng)
+  × (p.lng ≤ℤ pos 180000000)
+
+-- Every vertex on a polyline track satisfies ValidPoint
+abbrev pub AllValidPoints : List MicroPoint → Type 0
+AllValidPoints pts = (i : ℕ) (p : MicroPoint) → get_elem? pts i ≡ Some p → ValidPoint p
+
+-- Geographic latitude in microdegrees: [-90_000_000, +90_000_000]
+abbrev pub ValidLat : ℤ → Type 0
+ValidLat lat = (pos 0 -ℤ pos 90000000 ≤ℤ lat) × (lat ≤ℤ pos 90000000)
+
+-- Geographic longitude in microdegrees: [-180_000_000, +180_000_000]
+abbrev pub ValidLng : ℤ → Type 0
+ValidLng lng = (pos 0 -ℤ pos 180000000 ≤ℤ lng) × (lng ≤ℤ pos 180000000)
+
+-- Fixed-point velocity in microdegrees/sec: [-10_000, +10_000]
+abbrev pub ValidVelocity : ℤ → Type 0
+ValidVelocity v = (pos 0 -ℤ pos 10000 ≤ℤ v) × (v ≤ℤ pos 10000)
+
+-- Heading in centidegrees: [0, 36_000)
+abbrev pub ValidHeading : ℤ → Type 0
+ValidHeading h = (pos 0 ≤ℤ h) × (h <ℤ pos 36000)
+
+-- Heading input allowed into wrap_heading_cdeg: [-72_000, 108_000]
+abbrev pub ValidRawHeading : ℤ → Type 0
+ValidRawHeading h = (pos 0 -ℤ pos 72000 ≤ℤ h) × (h ≤ℤ pos 108000)
+
+-- Time delta in milliseconds: [1, 5_000]
+abbrev pub ValidDtMs : ℤ → Type 0
+ValidDtMs dt = (pos 1 ≤ℤ dt) × (dt ≤ℤ pos 5000)
+
+-- Filter alpha / heading gain in thousandths: [1, 1_000]
+abbrev pub ValidGainMilli : ℤ → Type 0
+ValidGainMilli g = (pos 1 ≤ℤ g) × (g ≤ℤ pos 1000)
+
+-- Filter beta gain in thousandths: [0, 500]
+abbrev pub ValidBetaMilli : ℤ → Type 0
+ValidBetaMilli b = (pos 0 ≤ℤ b) × (b ≤ℤ pos 500)
+
+-- Bounded Kalman/snap tracker state
+abbrev pub ValidFilterState : FilterState → Type 0
+ValidFilterState s =
+    ValidLat s.lat
+  × ValidLng s.lng
+  × ValidVelocity s.v_lat
+  × ValidVelocity s.v_lng
+  × ValidHeading s.heading_cdeg
+
+-- Bounded segment projection result
+abbrev pub ValidSegmentProjection : SegmentProjection → Type 0
+ValidSegmentProjection p = ValidLat p.lat × ValidLng p.lng
